@@ -7,14 +7,18 @@ import {
   extractExpression,
 } from '../src/search.js';
 
-test('engines run in order: Bing, Brave, Startpage, DuckDuckGo', () => {
+test('engines run in order: Google, Bing, Brave, Startpage, DuckDuckGo', () => {
   assert.deepEqual(
     ENGINES.map((e) => e.id),
-    ['bing', 'brave', 'startpage', 'duckduckgo'],
+    ['google', 'bing', 'brave', 'startpage', 'duckduckgo'],
   );
   assert.equal(
-    ENGINES[0].url('a b&c'),
+    ENGINES.find((e) => e.id === 'bing').url('a b&c'),
     'https://www.bing.com/search?q=a%20b%26c',
+  );
+  assert.equal(
+    ENGINES.find((e) => e.id === 'google').url('a b&c'),
+    'https://www.google.com/search?q=a%20b%26c',
   );
 });
 
@@ -39,6 +43,14 @@ test('unwraps tracking links to their destination', () => {
   assert.equal(
     destination('/go/v1#token', 'https://search.brave.com/search?q=x'),
     'https://search.brave.com/go/v1#token',
+  );
+  // Google's opaque /goto tokens stay as they are too.
+  assert.equal(
+    destination(
+      '/goto?url=CAESx&gsessionid=y',
+      'https://www.google.com/search?q=x',
+    ),
+    'https://www.google.com/goto?url=CAESx&gsessionid=y',
   );
   assert.equal(destination('javascript:alert(1)', 'https://x.test/'), null);
 });
