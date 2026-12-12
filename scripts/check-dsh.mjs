@@ -53,9 +53,20 @@ const files = {
   right: pkg('dsh-client-ui-sidebar-right', 'lib/client.js'),
   browser: pkg('dsh-client-ui-sidebar-browser', 'lib/client.js'),
   tools: pkg('dsh-tools', 'lib/index.js'),
+  hmr: pkg('dsh-hmr', 'lib/index.js'),
+  settings: pkg('dsh-settings', 'lib/index.js'),
+  web: pkg('dsh-web', 'lib/index.js'),
   preload: read('lib/preload-app.cjs'),
   main: read('lib/main.js'),
 };
+// DSH 0.2.2 ships minified client code: compare without whitespace and with
+// one quote style so formatting changes are not reported as missing APIs.
+const squash = (text) => text.replace(/\s+/g, '').replace(/['`]/g, '"');
+const flat = Object.fromEntries(
+  Object.entries(files).map(([key, text]) => [key, text && squash(text)]),
+);
+const has = (key, needle) => !!flat[key]?.includes(squash(needle));
+
 const checks = [
   ['DSH runtime version is readable', () => !!runtime],
   [
@@ -64,7 +75,7 @@ const checks = [
   ],
   [
     'loader evaluates engines.dsh instead of peers',
-    () => files.boot?.includes('Object.hasOwn(engines, "dsh")'),
+    () => has('boot', 'Object.hasOwn(engines, "dsh")'),
   ],
   ...[
     'tabsIn(sessionId)',
@@ -83,7 +94,7 @@ const checks = [
     '"sidebar.right.pane.tab.title"',
     'useTabInfo',
     'keepMounted',
-  ].map((s) => [`sidebar service: ${s}`, () => files.right?.includes(s)]),
+  ].map((s) => [`sidebar service: ${s}`, () => has('right', s)]),
   ...[
     'dataset.sidebarBrowserFrame = "webview"',
     'bridge.acquire(',
@@ -91,16 +102,33 @@ const checks = [
     'setAttribute("name", reservation.lease)',
     '"about:blank#" + reservation.lease',
     'protocolVersion === 1',
-  ].map((s) => [`native browser: ${s}`, () => files.browser?.includes(s)]),
+  ].map((s) => [`native browser: ${s}`, () => has('browser', s)]),
   ...[
     'protocolVersion: 1',
     'browser: createDesktopBrowserBridge()',
     'webview[data-sidebar-browser-frame]',
-  ].map((s) => [`desktop preload: ${s}`, () => files.preload?.includes(s)]),
+  ].map((s) => [`desktop preload: ${s}`, () => has('preload', s)]),
   ...['will-attach-webview', 'about:blank#', 'dsh-desktop:browser-acquire'].map(
-    (s) => [`desktop main: ${s}`, () => files.main?.includes(s)],
+    (s) => [`desktop main: ${s}`, () => has('main', s)],
   ),
-  ['tool API: defineTool', () => files.tools?.includes('function defineTool(')],
+  ['tool API: defineTool', () => has('tools', 'function defineTool(')],
+  [
+    'web takeover: settings.mutate and the reload lock exit',
+    () =>
+      has('settings', 'async mutate(ns, ops, expectedRevision)') &&
+      has('hmr', 'executing = new AsyncLocalStorage()') &&
+      has('hmr', 'HMR transactions cannot be nested'),
+  ],
+  [
+    'web providers: register and select',
+    () =>
+      [
+        'registerSearchProvider',
+        'registerFetchProvider',
+        'selectSearchProvider',
+        'WEB_PROVIDER_CONFIGURED_MISSING',
+      ].every((s) => has('web', s)),
+  ],
 ];
 
 let failed = 0;

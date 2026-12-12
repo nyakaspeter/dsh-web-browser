@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, readFile, readlink } from 'node:fs/promises';
+import { access, readFile, readlink, rename } from 'node:fs/promises';
 import { dirname, join, win32, posix } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -68,7 +68,23 @@ export function stateDirectory(
       : platform === 'win32'
         ? env.LOCALAPPDATA || path.join(home, 'AppData/Local')
         : env.XDG_STATE_HOME || path.join(home, '.local/state');
-  return path.join(base, 'dsh-sidebar-browser-control');
+  return path.join(base, 'dsh-web-browser');
+}
+
+// The plugin was called dsh-sidebar-browser-control before 0.11.0: keep its
+// downloads by moving the old state directory once, if nothing is there yet.
+export async function migrateStateDirectory(directory = stateDirectory()) {
+  const legacy = join(dirname(directory), 'dsh-sidebar-browser-control');
+  try {
+    await access(directory);
+    return false;
+  } catch {}
+  try {
+    await rename(legacy, directory);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Electron's default userData directory for the "@deepseek-ai/dsh-desktop" app name.

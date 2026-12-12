@@ -14,7 +14,7 @@ try {
     const c = await CDP.connect(app.webSocketDebuggerUrl, base);
     try {
       const pluginClient = await c.evaluate(
-        'window.__dshSidebarControl?.status?.() ?? null',
+        'window.__dshWebBrowser?.status?.() ?? null',
       );
       const problem = compatibility(pluginClient);
       if (problem || pluginClient?.diagnostics?.warnings?.length)

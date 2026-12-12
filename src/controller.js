@@ -141,7 +141,7 @@ export class SidebarController {
     if (!force && main.client && Date.now() - main.client.at < CLIENT_TTL)
       return main.client.value;
     const value = await main.evaluate(
-      'window.__dshSidebarControl?.status?.() ?? null',
+      'window.__dshWebBrowser?.status?.() ?? null',
       signal,
     );
     main.client = { at: Date.now(), value };
@@ -172,7 +172,7 @@ export class SidebarController {
       main = await this.connection(app);
     const invoke = (method, ...params) =>
       main.evaluate(
-        `(()=>{const api=window.__dshSidebarControl;if(!api)throw new Error('Sidebar plugin client is not loaded');return api[${J(method)}](...${J([session, ...params])});})()`,
+        `(()=>{const api=window.__dshWebBrowser;if(!api)throw new Error('Browser plugin client is not loaded');return api[${J(method)}](...${J([session, ...params])});})()`,
         signal,
       );
     const client = await this.clientStatus(
@@ -417,6 +417,9 @@ export class SidebarController {
         });
       case 'evaluate':
         return page.evaluate(args.expression, signal);
+      // Internal to the search and fetch engine: isolated-world evaluation.
+      case 'extract':
+        return frames.evaluate(undefined, args.expression, signal);
       case 'screenshot':
         return this.screenshot(page, main, args, session, signal, dom, invoke);
       case 'upload':
@@ -427,7 +430,9 @@ export class SidebarController {
         return downloadThroughPage({
           evaluate: (expression, s) => frames.evaluate(frame, expression, s),
           source: website(args.url ?? link.url),
-          directory: downloadsDirectory(session, this.stateDir),
+          // The chat's project folder, like a browser's Downloads; chats
+          // without one (and web_fetch's PDFs) use the plugin's folder.
+          directory: context.cwd ?? downloadsDirectory(session, this.stateDir),
           // Like a browser: header name, then the link's download attribute.
           name: (meta) =>
             args.text
