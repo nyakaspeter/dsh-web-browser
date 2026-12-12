@@ -33,6 +33,7 @@ On DSH builds with a web provider setting (0.2.2 and newer), the plugin register
 - `web_search` loads one search engine's result page and returns its results: Bing first, then Brave, Startpage (Google's results) and DuckDuckGo when an engine fails or finds nothing. Google itself is not used: it blocks automated browsers with a CAPTCHA. Brave's result links are Brave redirects; `web_fetch` follows them to the real page.
 - `web_fetch` renders the page and returns its readable text, links, final URL and HTTP status. PDFs are downloaded through the page and returned as text, page by page. A PDF with no text layer (scanned pages) is kept in the plugin's `downloads/web-fetch` folder, and its path is returned so OCR or image tools can read it: DSH's embedded browser has no PDF viewer to screenshot.
 - Search and fetch run in up to three hidden tabs that belong to no chat. They share one cookie store of their own, separate from your chats and DSH's tabs, cleared when DSH quits. Idle tabs close after a minute.
+- Pages see a plain Chrome, not an automated Electron browser: guests get a clean user agent and client hints matching the real Chromium engine, and `navigator.webdriver` is hidden, so sites do not block DSH's browser shape.
 - DSH's window must be open: the pages run in it.
 
 ## Use

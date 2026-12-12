@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { deadline } from './interactions.js';
 import { PageLogs } from './logs.js';
+import { applyStealth } from './stealth.js';
 // Execution contexts for one guest page connection. Plugin DOM code runs in a
 // CDP isolated world: pages cannot observe or monkeypatch it, and stored element
 // references live outside the page's own JavaScript. Cross-origin iframes get
@@ -10,8 +11,11 @@ const STALE =
   /Cannot find context|Execution context was destroyed|No frame|Inspected target navigated|uniqueContextId/i;
 
 export class PageContext {
-  constructor(cdp) {
+  constructor(cdp, identity) {
     this.cdp = cdp;
+    // { userAgent, chromeVersion } of the host browser, from the controller's
+    // /json/version check; sites block the Electron shape without it.
+    this.identity = identity;
     this.worlds = new Map();
     this.sessions = new Map(); // sessionId -> { targetId, url }
     this.refFrames = new Map(); // "f1" -> frame
@@ -65,6 +69,9 @@ export class PageContext {
       for (const [sessionId, info] of cdp.children ?? [])
         this.adopt(sessionId, info);
       await cdp.call('Page.enable', {}, signal);
+      // Before the first load: present a plain Chrome identity so sites do
+      // not block the guest as an automated Electron browser.
+      await applyStealth(cdp, this.identity, signal);
       // Background pages never have window focus; let them act focused.
       await cdp
         .call('Emulation.setFocusEmulationEnabled', { enabled: true }, signal)
@@ -92,6 +99,7 @@ export class PageContext {
     const call = (method, params = {}) =>
       this.cdp.call(method, params, undefined, sessionId);
     void call('Page.enable')
+      .then(() => applyStealth(this.cdp, this.identity, undefined, sessionId))
       .then(() => call('Network.enable'))
       .then(() => this.logs.enable(sessionId))
       .then(() => call('Target.setAutoAttach', autoAttach))
