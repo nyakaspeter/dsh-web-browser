@@ -12,7 +12,6 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
     ['A', []],
     ['B', []],
   ]);
-  let id = 0;
   const calls = [],
     cleanups = [];
   const sidebar = {
@@ -79,16 +78,23 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
       this.url = url;
     }
   }
-  const acquired = [];
+  const acquired = [],
+    openers = new Map();
+  let leases = 0;
   const bridge = {
     acquire: async (session) => (
       acquired.push(session),
       {
-        lease: `lease-${session}-${id}`,
+        lease: `lease-${session}-${++leases}`,
         partition: session,
       }
     ),
     release: async (lease) => calls.push(['release', lease]),
+    // DSH forwards a guest's window.open to whoever subscribed to its lease.
+    onOpenRequested(lease, listener) {
+      openers.set(lease, listener);
+      return () => openers.delete(lease);
+    },
   };
   if (broken) delete bridge.acquire;
   const window = {
@@ -130,6 +136,7 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
   return {
     api: window.__dshWebBrowser,
     acquired,
+    openers,
     calls,
     dispose: async () => {
       for (const c of cleanups.reverse()) await c?.();
@@ -323,6 +330,43 @@ test('plugin tabs use storage private to the calling chat', async () => {
       'dsh-web-browser:A',
       'dsh-web-browser:B',
     ]);
+  } finally {
+    await dispose();
+  }
+});
+test('a tab opened by a page is reported once, to its own chat', async () => {
+  const { api, openers, dispose } = setup();
+  try {
+    const parent = await api.open('A', 'https://example.org');
+    openers.get(api.lease('A', parent.tabId))({
+      url: 'https://example.org/popup',
+    });
+    const opened = plain(await api.opened('A', parent.tabId));
+    assert.equal(opened.length, 1);
+    assert.notEqual(opened[0], parent.tabId);
+    assert.ok(api.list('A').some((tab) => tab.tabId === opened[0]));
+    assert.deepEqual(plain(await api.opened('A', parent.tabId)), []);
+    assert.deepEqual(plain(await api.opened('B', parent.tabId)), []);
+    // A popup that cannot be opened is dropped (and logged), not reported.
+    const { error } = console;
+    console.error = () => {};
+    try {
+      openers.get(api.lease('A', parent.tabId))({ url: 'about:blank' });
+      assert.deepEqual(plain(await api.opened('A', parent.tabId)), []);
+    } finally {
+      console.error = error;
+    }
+  } finally {
+    await dispose();
+  }
+});
+test('search and fetch pages ignore popups', async () => {
+  const { api, openers, dispose } = setup();
+  try {
+    const page = await api.open('web-engine:1', 'https://example.org');
+    assert.ok(api.lease('web-engine:1', page.tabId));
+    assert.equal(openers.size, 0, 'nothing listens for their popups');
+    assert.deepEqual(plain(await api.opened('web-engine:1', page.tabId)), []);
   } finally {
     await dispose();
   }

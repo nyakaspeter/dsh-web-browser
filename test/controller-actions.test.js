@@ -521,3 +521,74 @@ test('find continues into cross-origin frames with frame-qualified refs', async 
   );
   c.dispose();
 });
+test('an open cancelled half way closes its tab instead of leaving it behind', async () => {
+  const order = [];
+  const cancel = new AbortController();
+  const c = new SidebarController({ endpoint: 'http://127.0.0.1:1' });
+  c.targets = async () => [{ id: 'app', type: 'page', url: 'dsh-app://app/' }];
+  const { BUILD } = await import('../src/compatibility.js');
+  c.connection = async () => ({
+    async evaluate(expression, signal) {
+      if (expression.includes('status?.()')) return { build: BUILD };
+      const [, method] = /api\["(\w+)"\]/.exec(expression);
+      // Neither step may run under the signal of the caller who has gone.
+      order.push([method, signal === cancel.signal ? 'caller' : 'steady']);
+      if (method !== 'open') return {};
+      cancel.abort();
+      return { tabId: 't1', background: true, pendingLoad: true };
+    },
+  });
+  await assert.rejects(
+    c.run({ action: 'open', url: 'https://x.test/' }, 'chat', cancel.signal),
+    { name: 'AbortError' },
+  );
+  assert.deepEqual(order, [
+    ['open', 'steady'],
+    ['close', 'steady'],
+  ]);
+  c.dispose();
+});
+test('clicks report tabs they opened', async () => {
+  const c = new SidebarController({ endpoint: 'http://127.0.0.1:1' });
+  const page = fakePage({ dom: { '"point"': { x: 1, y: 2 } } });
+  const asked = [];
+  const click = { action: 'click', tabId: 't', ref: 'r1.1' };
+  const result = await run(c, page, click, {}, async (method, tabId) => {
+    asked.push([method, tabId]);
+    return ['background-2'];
+  });
+  assert.deepEqual(result, { click: true, openedTabs: ['background-2'] });
+  assert.deepEqual(asked, [['opened', 't']]);
+  // A client that cannot answer does not fail the click itself.
+  const silent = await run(c, page, click, {}, async () => {
+    throw new Error('Browser plugin client is not loaded');
+  });
+  assert.deepEqual(silent, { click: true });
+  c.dispose();
+});
+test('a cancelled capture still parks the page again', async () => {
+  const c = new SidebarController({ endpoint: 'http://127.0.0.1:1' });
+  const order = [];
+  const surface = (name) => async (_method, _tabId, active) => {
+    order.push(`${name}:${active}`);
+    return { native: false, visible: false, raised: true };
+  };
+  await assert.rejects(
+    c.pageAction(
+      fakePage(),
+      { action: 'screenshot', tabId: 'p1' },
+      {
+        main,
+        session: 'chat',
+        context: {},
+        signal: AbortSignal.abort(),
+        invoke: surface('caller'),
+        steady: surface('steady'),
+      },
+    ),
+    { name: 'AbortError' },
+  );
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['caller:true', 'steady:false']);
+  c.dispose();
+});

@@ -23,6 +23,11 @@ export function formatRead(result) {
     notes.push('text: main content only (mode "page" for all)');
   lines.push(notes.join(' · '), '');
   if (result.text) lines.push(result.text.trim(), '');
+  if (result.textCut)
+    lines.push(
+      '[The text stops here: the page is longer than read returns. Use find, or read a target, for the rest.]',
+      '',
+    );
   const shown = result.elements.length;
   lines.push(
     shown

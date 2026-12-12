@@ -200,3 +200,39 @@ test('the controller identity method survives its cache field', async () => {
     controller.dispose();
   }
 });
+
+test('pages opened at the same time all get the identity', async () => {
+  // The second of two concurrent callers used to get nothing, and its page
+  // kept the Electron shape for life.
+  const controller = new SidebarController({
+    endpoint: 'http://127.0.0.1:9',
+  });
+  controller.base = 'http://127.0.0.1:9';
+  const realFetch = globalThis.fetch;
+  let calls = 0,
+    fail = false;
+  globalThis.fetch = async () => {
+    calls++;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (fail) throw new Error('connection refused');
+    return {
+      ok: true,
+      json: async () => ({ 'User-Agent': ELECTRON_UA, Browser: 'Chrome/152' }),
+    };
+  };
+  try {
+    fail = true;
+    assert.equal(await controller.identity(), null);
+    fail = false;
+    const [first, second] = await Promise.all([
+      controller.identity(),
+      controller.identity(),
+    ]);
+    assert.equal(first.userAgent, ELECTRON_UA, 'a failed read is asked again');
+    assert.equal(second, first);
+    assert.equal(calls, 2, 'one failed read, one shared read');
+  } finally {
+    globalThis.fetch = realFetch;
+    controller.dispose();
+  }
+});

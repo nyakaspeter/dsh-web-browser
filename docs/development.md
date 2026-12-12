@@ -5,8 +5,8 @@
 - `src/args.js`: the 12-parameter public schema and its mapping onto internal arguments.
 - `src/format.js`: plain-text rendering of read, find and logs results.
 - `src/logs.js`: bounded per-tab console and request recording.
-- `src/index.js`: tool registration, web provider registration and claiming, the guidance system prompt section (each registered only when DSH provides `web`, `settings` or `systemPrompt`), and output integration.
-- `src/search.js`, `src/engine.js`, `src/pdf.js`: the `web_search` and `web_fetch` providers. PDFs (the embedded browser has no viewer) are downloaded through the page and parsed with `unpdf`, loaded on first use. Search engines in fallback order with their result selectors and link unwrapping; a pool of hidden pages owned by `web-engine:<n>` (no chat), reused and closed when idle. The client lets these owners open background pages only.
+- `src/index.js`: tool registration, web provider registration, the guidance system prompt section (each registered only when DSH provides `web` or `systemPrompt`), and output integration. The plugin never writes DSH's settings: the user selects the provider. An earlier takeover of empty settings was removed, together with a hand-back on unload that DSH refused (a settings write from a plugin's unload runs inside DSH's reload lock and fails as a nested HMR transaction).
+- `src/search.js`, `src/engine.js`, `src/markdown.js`, `src/pdf.js`: the `web_search` and `web_fetch` providers. `markdown.js` is serialized into the page like `page-dom.js` and turns the main content into Markdown there, so DSH receives finished text (`kind: 'text'`): DSH cuts an HTML body at its output limit before converting it, which would break the structure. Both tools keep a deadline under DSH's 30-second tool timeout, because a timeout or a thrown error in one query cancels the other queries of the same call. A page that reads as a feed (`role="feed"`, three or more `article` elements, or a component with `feed` in its name, taller than the screen) and comes back under 6,000 characters is scrolled to its end, up to three times within seven seconds; each scroll waits 1.5 seconds for a `fetch`/XHR request to start (taken from the request log) and three for the page to grow, and the longest reading is kept because Reddit drops entries scrolled far past. An address ending in `.json`, `.rss` or `.atom` that the site refuses (401, 403, 429) is answered in the same call with the page it belongs to (the address without the suffix and its parameters), provided that page loads; agents reach for those addresses whatever the guidance says, and sites block them. PDFs (the embedded browser has no viewer) are downloaded through the page and parsed with `unpdf`, loaded on first use; the text of the last one is kept for five minutes so `#page=N` requests do not download it again. A `.pdf` address whose navigation is aborted as a download is fetched from the site's root page instead, which is same-origin and so allowed to read it. Search engines in fallback order with their result selectors and link unwrapping; a pool of hidden pages owned by `web-engine:<n>` (no chat), reused and closed when idle. The client lets these owners open background pages only.
 - `src/client.js`: runs in DSH's renderer. Sections: compatibility and markup diagnostics, update badge, page registry and agent API, layout, tab title/toolbar.
 - `src/controller.js`: chat ownership, per-chat queues, window routing, target discovery caching, guest input routing and action dispatch (read, upload, screenshot).
 - `src/frames.js`: isolated worlds, cross-origin frame discovery (in-process and out-of-process via flattened auto-attach), frame offsets, frame-qualified refs, network idle and waiting for navigations started by click, press or navigate (250 ms grace to start, then until the top document stops loading).
@@ -28,6 +28,8 @@ The tool definition is sent with every model request, so it is kept to about 480
 A plugin-owned webview keeps a stable DOM parent. Revealing it positions its existing container over the sidebar viewport; moving the guest between parents can destroy it. Layout and toolbar updates are event-driven.
 
 Native tabs remain owned by DSH. Do not release their leases on plugin unload. Native opening expands the sidebar and may not initialize a guest in an off-screen chat, so background creation uses plugin-owned pages.
+
+Page setup (`PageContext.init`) and opening a tab do not run under the calling action's abort signal. Setup is shared by every later action on the tab, so a cancel must not leave it half done; an open that stopped half way would leave a tab nobody was told about, so it finishes and the tab is closed again if the caller has gone. In-page scrolling always passes `behavior: 'instant'`: pages with `scroll-behavior: smooth` would otherwise report positions from before the scroll.
 
 Route keyboard input, text insertion (`webview.insertText`) and reload/back/forward through the guest webview methods. Direct CDP key dispatch and history/reload commands affected the main DSH window during integration testing. Do not use native `capturePage`: it caused an Electron crash. Keep screenshot failures bounded and require explicit user-requested retries.
 
@@ -58,6 +60,12 @@ Enable the plugin, run `npm run doctor`, and select a disposable test chat. Thes
 
 ```sh
 npm run test:live
+```
+
+`npm run test:web` checks `web_search` and `web_fetch` the same way: the plugin's own engine in DSH's hidden tabs, with no chat and no model call. Local fixtures cover Markdown, section addresses, three fetches at once, a feed that loads more when scrolled, long PDFs read on by page, a PDF sent as a download, and failures; the second half fetches a real article and runs real searches, so it needs a network connection and reports which search engines blocked the browser. Every line carries the time the check took.
+
+```sh
+npm run test:web
 ```
 
 This runs interaction, compact-read and feature checks. The feature check goes through the tool interface and covers isolated worlds against a page that monkeypatches DOM APIs, main-content reads, find, in-process and out-of-process cross-origin frames, logs from the first load, HTML5 drag-and-drop, upload, download, screenshot modes and network idle.

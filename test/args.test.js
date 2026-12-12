@@ -47,6 +47,23 @@ test('modes map onto internal arguments', () => {
     /wait text requires text/,
   );
   assert.equal(n({ action: 'scroll', mode: 'up' }).deltaY, -600);
+  assert.ok(n({ action: 'scroll', mode: 'bottom' }).deltaY > 1e6);
+  assert.ok(n({ action: 'scroll', mode: 'top' }).deltaY < -1e6);
+  // What agents pass when they guess: honoured, never silently ignored.
+  const guessed = n({ action: 'scroll', direction: 'up', amount: 3 });
+  assert.equal(guessed.deltaY, -1800);
+  assert.equal('direction' in guessed || 'amount' in guessed, false);
+  assert.equal(n({ action: 'scroll', amount: 8 }).deltaY, 4800);
+  assert.equal(n({ action: 'scroll', amount: 900 }).deltaY, 900);
+  assert.equal(n({ action: 'scroll', amount: 'x' }).deltaY, 600);
+  assert.equal(
+    n({ action: 'scroll', mode: 'up', direction: 'down' }).deltaY,
+    -600,
+  );
+  assert.throws(
+    () => n({ action: 'scroll', direction: 'sideways' }),
+    /scroll mode must be one of down\/up\/left\/right\/top\/bottom\/into/,
+  );
   assert.equal(
     n({ action: 'scroll', target: 'r1.1', mode: 'into' }).intoView,
     true,

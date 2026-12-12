@@ -28,11 +28,11 @@ The plugin declares `engines.dsh >=0.2.0-rc.2`, so DSH updates no longer block i
 
 ## Search and fetch
 
-On DSH builds with a web provider setting (0.2.2 and newer), the plugin registers itself as the **Web browser (dsh-web-browser)** provider for both search and fetch. It selects itself automatically when no provider is configured, or when the configured one belongs to a plugin that is no longer installed; a provider you pick yourself on the **Plugins** page, under **Web search and fetch**, is left alone. The last takeover is recorded in `web-provider.json` in the state directory.
+On DSH builds with a web provider setting (0.2.2 and newer), the plugin registers itself as the **Web browser (dsh-web-browser)** provider for both search and fetch. Select it yourself on the **Plugins** page, under **Web search and fetch**, once for search and once for fetch: the plugin never changes these settings. Until a provider is selected, DSH chooses on its own: search on a DeepSeek model uses DeepSeek's search, and fetch can fail with `multiple usable web providers are registered` because DSH will not pick between its own fetch provider and this one. If you disable or remove the plugin while it is selected, DSH answers every search and fetch with `configured web provider "web-browser" is not registered` until you select another provider there.
 
-- `web_search` loads one search engine's result page and returns its results: Google first, then Bing, Brave, Startpage and DuckDuckGo when an engine fails or finds nothing. Google and Brave result links are the engine's own redirects; `web_fetch` follows them to the real page, and reports its final URL.
-- `web_fetch` renders the page and returns its readable text, links, final URL and HTTP status. PDFs are downloaded through the page and returned as text, page by page. A PDF with no text layer (scanned pages) is kept in the plugin's `downloads/web-fetch` folder, and its path is returned so OCR or image tools can read it: DSH's embedded browser has no PDF viewer to screenshot.
-- Search and fetch run in up to three hidden tabs that belong to no chat. They share one cookie store of their own, separate from your chats and DSH's tabs, cleared when DSH quits. Idle tabs close after a minute.
+- `web_search` loads one search engine's result page and returns its results: Google first, then Bing, Brave, Startpage and DuckDuckGo when an engine fails or finds nothing. An engine that shows a CAPTCHA or consent page is skipped for 15 minutes, and one that twice finds nothing where the next engine does, for 5; skipped engines are still asked when the others have nothing. A query that finds nothing returns that as its answer, so the other queries of the same call still come back. Google and Brave result links are the engine's own redirects; `web_fetch` follows them to the real page, and reports its final URL.
+- `web_fetch` renders the page and returns its main content as Markdown (headings, lists, tables, code and links, without navigation, page headers and footers, or pinned banners), with its final URL, HTTP status, and publication date and author when the page states them. A page longer than 50,000 characters first drops link addresses inside paragraphs, then stops and lists the addresses of the sections that are left: fetching `page#section` starts reading at that section. Bot checks that pass by themselves (Cloudflare, Anubis) are waited out for up to 8 seconds; one that needs a person is returned with a note to show the page to the user. An address that is a file download fails at once and points to the `browser` tool's download action. Both tools work to a deadline of about 25 seconds, under DSH's own 30-second limit, and return what they have by then (PDF downloads excepted). When a site refuses a `.json`, `.rss` or `.atom` address (HTTP 401, 403 or 429), the page it belongs to is read in the same call, with a note saying so. A feed that first shows only a few entries and loads more when scrolled (Reddit, for example) is scrolled to its end up to three times, and the result says that more can be had with the browser tool. PDFs are downloaded through the page and returned as text, page by page: about 40,000 characters at a time, ending with the address of the next page (`file.pdf#page=22`) to read on, which is answered from memory without downloading the file again. A PDF that the site sends as a download instead of showing it is read the same way, through a page of that site. A PDF with no text layer (scanned pages) is kept in the plugin's `downloads/web-fetch` folder, and its path is returned so OCR or image tools can read it: DSH's embedded browser has no PDF viewer to screenshot.
+- Search and fetch run in up to three hidden tabs that belong to no chat. They share one cookie store of their own, separate from your chats and DSH's tabs, cleared when DSH quits. Idle tabs close after a minute, and popups from these pages are ignored.
 - Pages see a plain Chrome, not an automated Electron browser: guests get a clean user agent and client hints matching the real Chromium engine, and `navigator.webdriver` is hidden, so sites do not block DSH's browser shape.
 - DSH's window must be open: the pages run in it.
 
@@ -46,7 +46,7 @@ Ask naturally:
 >
 > Fill in the form in my existing browser tab.
 
-Agents discover the `browser` tool automatically, and a short system prompt section tells them when to look things up instead of answering from memory, to read pages with `web_fetch` rather than shell commands, and when to show a page: when seeing it helps or the user has to act there. It supports reading pages (including cross-origin frames), clicking, typing, keypresses, scrolling, dragging, uploads, downloads, screenshots, and page debugging. Detailed instructions are available to the agent through `help`.
+Agents discover the `browser` tool automatically, and a short system prompt section tells them when to look things up instead of answering from memory, how to search (a few short queries per call) and read (open the best results, not just snippets; read pages with `web_fetch` rather than shell commands), and when to show a page: when seeing it helps or the user has to act there. It supports reading pages (including cross-origin frames), clicking, typing, keypresses, scrolling, dragging, uploads, downloads, screenshots, and page debugging. Detailed instructions are available to the agent through `help`.
 
 - Requests like “open Google News” or “show me that page” reveal the sidebar, including when you imply wanting to see it. Questions like “what’s the latest news on Google News?” use background browsing and get an answer in chat. Explicit background requests stay hidden. Revealing an existing page preserves its running state.
 - Agents keep working when you switch chats. Each agent can access only its own chat’s tabs; that chat must remain loaded.
@@ -60,19 +60,19 @@ Agents discover the `browser` tool automatically, and a short system prompt sect
 
 One tool, `browser`, provides these actions. Page actions generally require a `tabId` from `open` or `list`; `help` describes the full parameters.
 
-| Actions                          | Purpose                                                                                               |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `help`, `status`, `list`         | Instructions, readiness, and this chat’s tabs                                                         |
-| `open`, `focus`, `hide`, `close` | Open pages and manage visibility or lifetime                                                          |
-| `navigate`                       | Go to a URL, back, forward, or reload                                                                 |
-| `read`, `find`                   | Read text and controls, or find specific elements                                                     |
-| `click`, `hover`, `drag`         | Interact by ref, selector or coordinates; clicks wait for navigations they start; drag supports HTML5 |
-| `type`, `press`                  | Fill or type into fields (incl. rich editors), select, check, send keys and combos                    |
-| `scroll`, `wait`                 | Scroll or wait for a condition, including network idle                                                |
-| `dialog`                         | Inspect, accept, or dismiss JavaScript dialogs                                                        |
-| `upload`, `download`             | Set files on file inputs; save links or URLs with page cookies                                        |
-| `screenshot`                     | Capture the viewport, full page, or one element                                                       |
-| `evaluate`, `logs`               | Run JavaScript; read console output and requests                                                      |
+| Actions                          | Purpose                                                                                                                         |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `help`, `status`, `list`         | Instructions, readiness, and this chat’s tabs                                                                                   |
+| `open`, `focus`, `hide`, `close` | Open pages and manage visibility or lifetime                                                                                    |
+| `navigate`                       | Go to a URL, back, forward, or reload                                                                                           |
+| `read`, `find`                   | Read text and controls, or find specific elements                                                                               |
+| `click`, `hover`, `drag`         | Interact by ref, selector or coordinates; clicks wait for navigations they start and report tabs they open; drag supports HTML5 |
+| `type`, `press`                  | Fill or type into fields (incl. rich editors), select, check, send keys and combos                                              |
+| `scroll`, `wait`                 | Scroll by steps, to the top or bottom, or to an element; wait for a condition, including network idle                           |
+| `dialog`                         | Inspect, accept, or dismiss JavaScript dialogs                                                                                  |
+| `upload`, `download`             | Set files on file inputs; save links or URLs with page cookies                                                                  |
+| `screenshot`                     | Capture the viewport, full page, or one element                                                                                 |
+| `evaluate`, `logs`               | Run JavaScript; read console output and requests                                                                                |
 
 Parameters: `action`, `tabId`, `url`, `target` (ref, CSS selector or `x,y`), `text`, `mode`, `offset`, `full`, `background`, `files`, `timeoutMs`, `retry`.
 

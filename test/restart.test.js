@@ -1,11 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEBUG_FLAGS,
   performRestart,
+  pruneClaims,
   waitForStableEndpoint,
 } from '../src/restart.js';
 import { isDesktopCommand } from '../src/desktop.js';
@@ -156,4 +164,26 @@ test('DSH main processes are recognized without helpers or the Node host', () =>
     true,
     'AppImage mount paths change per launch',
   );
+});
+test('launch claims of long-gone launches are removed', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-restart-'));
+  const claims = join(directory, 'launch-attempts');
+  await mkdir(claims);
+  await writeFile(join(claims, 'old'), '{}');
+  await writeFile(join(claims, 'recent'), '{}');
+  const days = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+  await utimes(join(claims, 'old'), days(45), days(45));
+  await utimes(join(claims, 'recent'), days(2), days(2));
+  await performRestart(desktop, {
+    directory,
+    discover: async () => null,
+    inspect: async () => original,
+    list: async () => [],
+    quit: async () => {},
+    waitExit: async () => {},
+    launch: async () => {},
+    stable: async () => base,
+  });
+  assert.deepEqual((await readdir(claims)).sort(), ['k10', 'recent']);
+  await pruneClaims(join(directory, 'missing')); // Nothing to do, no error.
 });

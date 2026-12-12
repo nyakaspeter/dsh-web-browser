@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { discoverEndpoint } from './endpoint.js';
@@ -48,6 +48,25 @@ export async function waitForStableEndpoint(
   return null;
 }
 
+// Every manual launch leaves one claim file, and only the claim of a running
+// DSH matters: remove those far older than a launch plausibly lasts.
+const CLAIM_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export async function pruneClaims(claims, now = Date.now()) {
+  let names;
+  try {
+    names = await readdir(claims);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const file = join(claims, name);
+    try {
+      if (now - (await stat(file)).mtimeMs > CLAIM_MAX_AGE_MS)
+        await rm(file, { force: true });
+    } catch {}
+  }
+}
+
 // One automatic restart per manual launch: claim it, ask DSH to quit, wait for
 // the exact process to exit, and relaunch with debugging unless the user has
 // already reopened DSH (that launch's own plugin then handles its restart).
@@ -89,6 +108,7 @@ export async function performRestart(
       if (error.code === 'EEXIST') return { status: 'claimed-elsewhere' };
       throw error;
     }
+    await pruneClaims(claims);
     if ((await inspect())?.key !== original.key)
       throw new Error(
         'DSH launch changed before restart; automatic restart skipped.',

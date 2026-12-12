@@ -72,6 +72,16 @@ test('reads are plain text with a continuation offset', () => {
     }),
     /still loading[\s\S]*No visible controls\./,
   );
+  assert.match(
+    formatRead({
+      title: 'Long',
+      url: 'u',
+      text: 'end',
+      elements: [],
+      textCut: true,
+    }),
+    /end\n\n\[The text stops here[^\n]*\]\n\nNo visible controls\./,
+  );
 });
 test('find and logs render compact lists', () => {
   assert.match(formatFind({ found: [] }, 'x'), /^No match for "x"/);

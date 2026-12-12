@@ -6,13 +6,10 @@ import { formatFind, formatLogs, formatRead } from './format.js';
 import { browserHelp, helpSections } from './help.js';
 import { admitScreenshot, renderBrowserOutput } from './image-output.js';
 import { sweepAllPartials } from './transfer.js';
-import { migrateStateDirectory, stateDirectory } from './desktop.js';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { migrateStateDirectory } from './desktop.js';
 import { WebEngine } from './engine.js';
 export const name = 'web-browser';
 export const inject = ['tools'];
-const CLAIM_DELAY_MS = 5000;
 
 // Sent with every model request: keep it to rules the agent must always follow.
 const DESCRIPTION =
@@ -21,15 +18,22 @@ const DESCRIPTION =
 // System prompt section: when to browse and when to show a page. The tool
 // description covers how; this covers when, which descriptions rarely trigger.
 const WHEN =
-  'When an answer depends on information outside your knowledge or the workspace (current events, what is trending, prices, availability, release notes, docs for a specific version, or a site or URL the user names), look it up instead of answering from memory or guessing, cite the URLs you used, and prefer the original site over third-party summaries of it.';
+  'When an answer depends on information outside your knowledge or the workspace (current events, what is trending, prices, availability, release notes, docs for a specific version, or a site or URL the user names), look it up instead of answering from memory or guessing, and prefer the original site over third-party summaries of it.';
 const SHOW =
   'Show a page (browser open with background:false, or focus) when the user asks to see something, when seeing the page is the answer (a map, layout, images, a chart, a product or listing page), or when the user must act there (sign in, solve a CAPTCHA, review a filled form before submitting it); otherwise keep work in the background and answer in chat. Close tabs you opened once you no longer need them.';
-// When this plugin backs web_search and web_fetch.
-export const GUIDANCE = `Web access: web_search and web_fetch run in a real browser, so they handle pages that need JavaScript or block plain downloads. ${WHEN} Read web pages with web_fetch, not curl or other shell commands. Fetch the page a person would open, not API or .json URLs: sites often block those. Use the browser tool to interact with a page (click, type, fill forms), to read past where web_fetch stops, or to show a page. ${SHOW}`;
+// When this plugin backs web_search and web_fetch. DSH's own prompt for those
+// tools already says their results are untrusted and to cite URLs as links:
+// this adds how to search and read well, not that.
+const SEARCH =
+  'Search with two or three short keyword queries per call; add a year only if the user gave one. Fetch the best one to three results before answering rather than relying on snippets, and cite the address web_fetch reports, not a search redirect link.';
+const FETCH =
+  'Read pages with web_fetch, not curl or shell commands. Fetch the page a person would open, not API or .json URLs: sites often block those. A long page ends with section addresses to fetch next.';
+export const GUIDANCE = `Web access: web_search and web_fetch run in a real browser, so they handle pages that need JavaScript or block plain downloads. ${WHEN} ${SEARCH} ${FETCH} Use the browser tool to act on a page (click, type, fill forms) or to show one. ${SHOW}`;
 // When another provider backs them, or DSH has no web tools.
-export const BROWSER_GUIDANCE = `Web access: the browser tool is a real browser, so it handles pages that need JavaScript or block plain downloads. ${WHEN} If web_fetch fails or returns little, read the page with the browser tool instead (open in the background, then read). Without a search tool, search with https://www.bing.com/search?q=… in the browser. ${SHOW}`;
+export const BROWSER_GUIDANCE = `Web access: the browser tool is a real browser, so it handles pages that need JavaScript or block plain downloads. ${WHEN} Cite the URLs you used. If web_fetch fails or returns little, read the page with the browser tool instead (open in the background, then read). Without a search tool, search with https://www.bing.com/search?q=… in the browser. ${SHOW}`;
 
-// DSH provider id for web_search and web_fetch.
+// DSH provider id for web_search and web_fetch. The plugin only registers
+// itself: which provider DSH uses is the user's setting, never written here.
 export const PROVIDER_ID = 'web-browser';
 const PROVIDER_INFO = {
   title: 'Web browser (dsh-web-browser)',
@@ -38,56 +42,6 @@ const PROVIDER_INFO = {
   },
   available: () => true,
 };
-
-// Claims the web provider settings when nothing usable is configured: empty,
-// or naming a provider that is no longer installed. A provider the user
-// picked that still exists is left alone. Writes through settings.mutate like
-// DSH's own settings page; the provider fields are volatile config.
-export async function claimProviders(web, settings) {
-  const before = {},
-    patch = {};
-  for (const [field, select] of [
-    ['searchProvider', () => web.selectSearchProvider()],
-    ['fetchProvider', () => web.selectFetchProvider()],
-  ]) {
-    const current = (before[field] = web.config?.[field]?.get?.());
-    if (current === PROVIDER_ID) continue;
-    if (current) {
-      try {
-        select();
-        continue;
-      } catch (error) {
-        if (error?.code !== 'WEB_PROVIDER_CONFIGURED_MISSING') continue;
-      }
-    }
-    patch[field] = PROVIDER_ID;
-  }
-  if (Object.keys(patch).length) {
-    if (typeof settings.mutate === 'function')
-      await settings.mutate(
-        'web',
-        Object.entries(patch).map(([field, value]) => ({
-          op: 'set',
-          path: [field],
-          value,
-        })),
-      );
-    else await settings.update('web', patch);
-  }
-  return { before, claimed: patch };
-}
-
-// DSH keeps no plugin log: the last takeover outcome, for diagnosis.
-async function recordClaim(outcome) {
-  try {
-    const directory = stateDirectory();
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      join(directory, 'web-provider.json'),
-      JSON.stringify({ time: new Date().toISOString(), ...outcome }, null, 2),
-    );
-  } catch {}
-}
 
 export function apply(ctx) {
   void migrateStateDirectory().then(() =>
@@ -118,26 +72,6 @@ export function apply(ctx) {
       }),
     );
     inner.effect(() => () => (web = undefined));
-  });
-  // Waits for other plugins' providers to register before judging a
-  // configured provider missing.
-  ctx.inject?.(['web', 'settings'], (inner) => {
-    // DSH applies a plugin inside its reload lock, and Node carries that into
-    // timers: a write from one is refused as nested. Leave the lock first,
-    // as DSH's own config watcher does.
-    const outside = (run) =>
-      inner.get?.('hmr')?.executing?.exit?.(run) ?? run();
-    const timer = outside(() =>
-      setTimeout(
-        () =>
-          void claimProviders(inner.web, inner.settings).then(
-            recordClaim,
-            (error) => recordClaim({ error: String(error?.stack ?? error) }),
-          ),
-        CLAIM_DELAY_MS,
-      ),
-    );
-    inner.effect(() => () => clearTimeout(timer));
   });
   const selected = () => {
     try {

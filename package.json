@@ -1,6 +1,6 @@
 {
   "name": "dsh-web-browser",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Real-browser web search, page fetching and browser control for DeepSeek Harness, with no API keys",
   "repository": {
     "type": "git",
@@ -12,6 +12,7 @@
     "test": "node --test test/*.test.js",
     "doctor": "node scripts/doctor.mjs",
     "test:live": "node scripts/interaction-test.mjs && node scripts/compact-test.mjs && node scripts/features-test.mjs",
+    "test:web": "node scripts/web-test.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:dsh": "node scripts/check-dsh.mjs"
@@ -20,7 +21,7 @@
   "type": "module",
   "dependencies": {
     "unpdf": "3.1.0",
-    "ws": "^8.22.0"
+    "ws": "^8.23.2"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2"

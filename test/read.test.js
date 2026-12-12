@@ -53,3 +53,11 @@ test('read offsets are validated', () => {
   assert.throws(() => readLimits({ textOffset: -1 }), /nonnegative/);
   assert.throws(() => readLimits({ elementOffset: 1.5 }), /nonnegative/);
 });
+test('the last page says when the page held more text than a read collects', () => {
+  const capped = { ...part('x'.repeat(7000), 0), textCut: true };
+  assert.equal(combineRead([capped], {}).textCut, undefined, 'more to page');
+  const last = combineRead([capped], { textOffset: 6000 });
+  assert.equal(last.next, undefined);
+  assert.equal(last.textCut, true);
+  assert.equal(combineRead([part('short', 0)], {}).textCut, undefined);
+});

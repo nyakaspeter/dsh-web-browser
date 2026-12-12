@@ -35,6 +35,8 @@ export function combineRead(parts, args, inaccessibleFrames = []) {
   const total = parts.reduce((n, p) => n + p.total, 0);
   const moreText = textLength > textOffset + maxText,
     moreElements = total > elementOffset + maxElements;
+  // The page held more text than one read collects: say so on the last page.
+  const textCut = !moreText && parts.some((p) => p.textCut);
   return {
     url: main.url,
     title: main.title,
@@ -48,6 +50,7 @@ export function combineRead(parts, args, inaccessibleFrames = []) {
           next: `${Math.min(textLength, textOffset + maxText)},${Math.min(total, elementOffset + maxElements)}`,
         }
       : {}),
+    ...(textCut ? { textCut } : {}),
     ...(frames.length
       ? { frames: frames.map((f) => ({ url: f.url, elements: f.total })) }
       : {}),

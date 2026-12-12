@@ -43,7 +43,8 @@ export class SidebarController {
     this.connecting = new Map();
     this.targetCache = null;
     // Named apart from the identity() method: an own property shadows it.
-    this.browserIdentity = undefined; // { userAgent, chromeVersion }, per endpoint
+    // A promise of { userAgent, chromeVersion }, per endpoint.
+    this.browserIdentity = undefined;
     this.disposed = false;
     this.screenshots = new ScreenshotGuard();
   }
@@ -142,25 +143,31 @@ export class SidebarController {
   }
   // The host browser's own UA and Chromium version, from its /json/version:
   // the guest pages imitate it so sites cannot block them as Electron.
+  // Callers at the same time share one request (a page that got no identity
+  // would keep its Electron shape for life); a failed one is asked again.
   async identity() {
-    if (this.browserIdentity === undefined) {
-      this.browserIdentity = null;
-      try {
-        const response = await fetch(`${this.base}/json/version`, {
-          signal: AbortSignal.timeout(3000),
-          redirect: 'error',
-        });
-        if (response.ok) {
-          const info = await response.json();
-          if (typeof info['User-Agent'] === 'string')
-            this.browserIdentity = {
-              userAgent: info['User-Agent'],
-              chromeVersion: chromeVersion(info.Browser) ?? undefined,
-            };
-        }
-      } catch {}
+    const pending = (this.browserIdentity ??= this.readIdentity(this.base));
+    const identity = await pending;
+    if (!identity && this.browserIdentity === pending)
+      this.browserIdentity = undefined;
+    return identity;
+  }
+  async readIdentity(base) {
+    try {
+      const response = await fetch(`${base}/json/version`, {
+        signal: AbortSignal.timeout(3000),
+        redirect: 'error',
+      });
+      if (!response.ok) return null;
+      const info = await response.json();
+      if (typeof info['User-Agent'] !== 'string') return null;
+      return {
+        userAgent: info['User-Agent'],
+        chromeVersion: chromeVersion(info.Browser) ?? undefined,
+      };
+    } catch {
+      return null;
     }
-    return this.browserIdentity;
   }
   async clientStatus(main, signal, force = false) {
     if (!force && main.client && Date.now() - main.client.at < CLIENT_TTL)
@@ -196,11 +203,17 @@ export class SidebarController {
     }
     const app = this.appWindow(all),
       main = await this.connection(app);
-    const invoke = (method, ...params) =>
-      main.evaluate(
-        `(()=>{const api=window.__dshWebBrowser;if(!api)throw new Error('Browser plugin client is not loaded');return api[${J(method)}](...${J([session, ...params])});})()`,
-        signal,
-      );
+    const invokeWith =
+      (s) =>
+      (method, ...params) =>
+        main.evaluate(
+          `(()=>{const api=window.__dshWebBrowser;if(!api)throw new Error('Browser plugin client is not loaded');return api[${J(method)}](...${J([session, ...params])});})()`,
+          s,
+        );
+    const invoke = invokeWith(signal);
+    // For steps that must not stop half way, or must still run once the
+    // caller has gone: bounded by the CDP call timeout, not by its signal.
+    const steady = invokeWith(undefined);
     const client = await this.clientStatus(
       main,
       signal,
@@ -215,30 +228,42 @@ export class SidebarController {
       };
     if (problem) return problem;
     if (args.action === 'open') {
-      const result = await invoke(
+      // Not interruptible: a cancel half way would leave a tab that nobody
+      // was told about. The tab is closed again if the caller has gone.
+      const result = await steady(
         'open',
         website(args.url),
         args.background !== false,
         { deferLoad: true },
       );
       this.targetCache = null;
-      // Plugin tabs wait on about:blank so logging covers the first load.
-      if (result?.pendingLoad) {
-        try {
-          const lease = await invoke('lease', result.tabId);
-          const page = await this.locate(app, main, lease, signal);
-          page.lease = lease;
-          page.context ??= new PageContext(page, await this.identity());
-          await page.context.init(signal);
-          this.pages.set(J([session, result.tabId]), page);
-        } catch {
-          signal?.throwIfAborted();
-        } finally {
+      const key = J([session, result?.tabId]);
+      try {
+        signal?.throwIfAborted();
+        // Plugin tabs wait on about:blank so logging covers the first load.
+        if (result?.pendingLoad) {
+          try {
+            const lease = await invoke('lease', result.tabId);
+            const page = await this.locate(app, main, lease, signal);
+            page.lease = lease;
+            page.context ??= new PageContext(page, await this.identity());
+            await page.context.init(signal);
+            this.pages.set(key, page);
+          } catch {
+            signal?.throwIfAborted();
+          }
           await invoke('load', result.tabId);
+          delete result.pendingLoad;
         }
-        delete result.pendingLoad;
+        return result;
+      } catch (error) {
+        // The caller never learns this tab's ID: do not leave it behind.
+        const held = this.pages.get(key);
+        if (held) this.release(held);
+        if (result?.tabId) await steady('close', result.tabId).catch(() => {});
+        this.targetCache = null;
+        throw error;
       }
-      return result;
     }
     if (args.action === 'list') return invoke('list');
     const tabKey = J([session, args.tabId]);
@@ -282,6 +307,7 @@ export class SidebarController {
       signal,
       context,
       invoke,
+      steady,
     });
   }
   // A one-time random global identifies the guest's debugging target.
@@ -361,7 +387,11 @@ export class SidebarController {
     held.dialog = null;
     return { handled: true };
   }
-  async pageAction(page, args, { main, session, signal, context, invoke }) {
+  async pageAction(
+    page,
+    args,
+    { main, session, signal, context, invoke, steady = invoke },
+  ) {
     const frames = page.context;
     // DOM helpers run in isolated worlds; frame-qualified refs route to their frame.
     const dom = async (action, a = args, s = signal) => {
@@ -421,10 +451,15 @@ export class SidebarController {
       // A click or key can start a navigation: report where it went once
       // it has loaded, so the agent never acts on the old page.
       case 'click':
-      case 'press':
-        return this.navigating(frames, args, signal, () =>
+      case 'press': {
+        const result = await this.navigating(frames, args, signal, () =>
           interact(input, args, signal),
         );
+        // A link or script may have opened a new tab instead: name it, so
+        // the agent does not conclude that nothing happened.
+        const opened = await invoke('opened', args.tabId).catch(() => null);
+        return opened?.length ? { ...result, openedTabs: opened } : result;
+      }
       case 'type':
       case 'scroll':
       case 'hover':
@@ -447,7 +482,10 @@ export class SidebarController {
       case 'extract':
         return frames.evaluate(undefined, args.expression, signal);
       case 'screenshot':
-        return this.screenshot(page, main, args, session, signal, dom, invoke);
+        return this.screenshot(page, main, args, session, signal, dom, {
+          invoke,
+          steady,
+        });
       case 'upload':
         return this.upload(page, args, session, signal, context);
       case 'download': {
@@ -618,7 +656,8 @@ export class SidebarController {
       }
     return { url: main.url, found: found.slice(0, FIND_LIMIT) };
   }
-  async screenshot(page, main, args, session, signal, dom, invoke) {
+  async screenshot(page, main, args, session, signal, dom, client) {
+    const { invoke, steady } = client;
     const element = !!(args.ref || args.selector);
     if (element && args.fullPage)
       throw new Error('Use either fullPage or an element target, not both.');
@@ -677,8 +716,10 @@ export class SidebarController {
         },
       })
       .finally(() => {
+        // Not under the caller's signal: a cancelled capture must still park
+        // the page again.
         if (surface?.raised)
-          invoke('captureSurface', args.tabId, false).catch(() => {});
+          steady('captureSurface', args.tabId, false).catch(() => {});
       });
     return result?.data
       ? { ...result, mediaType: 'image/png', ...(clipped && { clipped }) }

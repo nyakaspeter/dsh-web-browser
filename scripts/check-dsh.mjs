@@ -53,9 +53,8 @@ const files = {
   right: pkg('dsh-client-ui-sidebar-right', 'lib/client.js'),
   browser: pkg('dsh-client-ui-sidebar-browser', 'lib/client.js'),
   tools: pkg('dsh-tools', 'lib/index.js'),
-  hmr: pkg('dsh-hmr', 'lib/index.js'),
-  settings: pkg('dsh-settings', 'lib/index.js'),
   web: pkg('dsh-web', 'lib/index.js'),
+  webTools: pkg('dsh-tool-web', 'lib/index.js'),
   preload: read('lib/preload-app.cjs'),
   main: read('lib/main.js'),
 };
@@ -113,21 +112,30 @@ const checks = [
   ),
   ['tool API: defineTool', () => has('tools', 'function defineTool(')],
   [
-    'web takeover: settings.mutate and the reload lock exit',
-    () =>
-      has('settings', 'async mutate(ns, ops, expectedRevision)') &&
-      has('hmr', 'executing = new AsyncLocalStorage()') &&
-      has('hmr', 'HMR transactions cannot be nested'),
-  ],
-  [
-    'web providers: register and select',
+    'web providers: register, and the setting the guidance reads',
     () =>
       [
         'registerSearchProvider',
         'registerFetchProvider',
-        'selectSearchProvider',
-        'WEB_PROVIDER_CONFIGURED_MISSING',
+        'config.fetchProvider.get()',
       ].every((s) => has('web', s)),
+  ],
+  [
+    // An empty search answers with `content`; fetch returns finished text.
+    'web tools: a search result may carry content, a fetch body may be text',
+    () =>
+      has(
+        'webTools',
+        'if (result.content !== void 0 && result.content.length > 0)',
+      ) && has('webTools', 'case "text": return {'),
+  ],
+  [
+    // Why a query without results must not throw, and why both tools keep
+    // a deadline under the tool timeout.
+    'web tools: one failed query cancels the rest; 30 second timeout',
+    () =>
+      has('webTools', 'controller.abort(error);') &&
+      has('webTools', 'DEFAULT_WEB_TOOL_TIMEOUT_MS = 3e4'),
   ],
 ];
 
