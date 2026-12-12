@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const icons = require('@deepseek-ai/dsh-client-ui-primitives');
     // Keep BUILD synchronized with package.json; the compatibility test checks it.
-    const BUILD = '0.13.0',
+    const BUILD = '0.14.0',
       KIND = 'agent-browser',
       PROVIDER = 'dsh-web-browser',
       // Keep in sync with ENGINE in engine.js.
@@ -244,6 +244,13 @@ window.__ModuleLoader__.load({
           throw new Error('HTTP(S) URL required');
         return u.href;
       };
+      // What people type in an address bar: "example.com/docs" has no scheme.
+      const typedURL = (value) => {
+        const text = String(value).trim();
+        if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return validURL(text);
+        const local = /^(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(text);
+        return validURL(`${local ? 'http' : 'https'}://${text}`);
+      };
       const openPresentation = (session, url) => {
         const before = new Set(sidebar.tabsIn(session).map((t) => t.id));
         sidebar.openTabIn(session, KIND, { params: { url } });
@@ -341,24 +348,31 @@ window.__ModuleLoader__.load({
             lease: reservation.lease,
             container,
             view,
+            opened: [],
           };
           owned.set(key, page);
           container.append(view);
           document.body.append(container);
           await ready;
-          page.unsubscribe = bridge.onOpenRequested?.(
-            reservation.lease,
-            (request) => {
-              void api
-                .open(
-                  session,
-                  request.url ?? request,
-                  !page.sidebarTabId,
-                  // Nothing waits to attach to a popup: no deferLoad.
-                )
-                .catch(console.error);
-            },
-          );
+          // Search and fetch pages are read and reused: a popup from one
+          // would be a hidden tab that nothing ever closes.
+          if (!engine(session))
+            page.unsubscribe = bridge.onOpenRequested?.(
+              reservation.lease,
+              (request) => {
+                // Kept for the action that caused it, which reports the tab.
+                // Nothing waits to attach to a popup: no deferLoad.
+                page.opened.push(
+                  api
+                    .open(session, request.url ?? request, !page.sidebarTabId)
+                    .then(
+                      (tab) => tab.tabId,
+                      (error) => (console.error(error), null),
+                    ),
+                );
+                if (page.opened.length > 10) page.opened.shift();
+              },
+            );
           requestLayout(true);
           // The host attaches logging before the first load, then calls load.
           if (deferLoad) {
@@ -406,7 +420,11 @@ window.__ModuleLoader__.load({
         },
         list(session) {
           check(session);
-          chatOnly(session);
+          // Search and fetch pages have no sidebar tabs: only their own
+          // pages are listed, which is how a failed first load is noticed.
+          const native = engine(session)
+            ? []
+            : sidebar.tabsIn(session).filter((t) => t.kind === 'browser');
           return [
             ...[...owned.values()]
               .filter((p) => p.session === session)
@@ -418,25 +436,22 @@ window.__ModuleLoader__.load({
                 title: p.view.getTitle(),
                 ...(p.loadError ? { loadError: p.loadError } : {}),
               })),
-            ...sidebar
-              .tabsIn(session)
-              .filter((t) => t.kind === 'browser')
-              .map((t) => {
-                const view = nativeView(session, t.id);
-                let url, title;
-                try {
-                  url = view?.getURL();
-                  title = view?.getTitle();
-                } catch {}
-                return {
-                  tabId: t.id,
-                  native: true,
-                  controllable: !!view,
-                  url: url ?? null,
-                  title: title ?? t.title,
-                  background: !visibleNative(session, t.id),
-                };
-              }),
+            ...native.map((t) => {
+              const view = nativeView(session, t.id);
+              let url, title;
+              try {
+                url = view?.getURL();
+                title = view?.getTitle();
+              } catch {}
+              return {
+                tabId: t.id,
+                native: true,
+                controllable: !!view,
+                url: url ?? null,
+                title: title ?? t.title,
+                background: !visibleNative(session, t.id),
+              };
+            }),
           ];
         },
         focus(session, id) {
@@ -518,6 +533,13 @@ window.__ModuleLoader__.load({
         lease(session, id) {
           return get(session, id).lease;
         },
+        // Tabs this page opened (window.open, links to a new tab) since the
+        // last call, once they exist. DSH handles its native tabs' popups.
+        async opened(session, id) {
+          check(session);
+          const pending = owned.get(keyFor(session, id))?.opened.splice(0);
+          return (await Promise.all(pending ?? [])).filter(Boolean);
+        },
         load(session, id) {
           const page = get(session, id);
           if (page.pendingURL) startLoad(page, page.pendingURL);
@@ -543,6 +565,7 @@ window.__ModuleLoader__.load({
         panels,
         release,
         validURL,
+        typedURL,
         parked,
         pageFor: (session, tabId) =>
           [...owned.values()].find(
@@ -720,8 +743,14 @@ window.__ModuleLoader__.load({
               onSubmit: (e) => {
                 e.preventDefault();
                 const p = page();
-                if (p)
-                  void p.view.loadURL(pages.validURL(url)).catch(console.error);
+                if (!p) return;
+                let address;
+                try {
+                  address = pages.typedURL(url);
+                } catch {
+                  return; // Not an address: the text stays for the user to fix.
+                }
+                void p.view.loadURL(address).catch(console.error);
               },
             },
             button(

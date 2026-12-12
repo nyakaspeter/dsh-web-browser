@@ -208,6 +208,17 @@ try {
   } finally {
     await run({ action: 'close', tabId: native.tabId }).catch(() => {});
   }
+  // Scrolling: by steps, to either end, and with the parameters agents guess
+  // (amount, direction), which are not in the schema. The page is 2200 px.
+  await run({ action: 'scroll', mode: 'top' });
+  assert.equal((await run({ action: 'scroll' })).y, 600);
+  assert.equal((await run({ action: 'scroll', direction: 'up' })).y, 0);
+  assert.equal((await run({ action: 'scroll', amount: 2 })).y, 1200);
+  const bottom = await run({ action: 'scroll', mode: 'bottom' });
+  assert.ok(bottom.y > 1200 && bottom.end === true, JSON.stringify(bottom));
+  const top = await run({ action: 'scroll', direction: 'top' });
+  assert.deepEqual([top.y, top.end], [0, undefined]);
+
   console.log('Feature checks passed');
 } finally {
   if (tab && tool)

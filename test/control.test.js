@@ -2,12 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
 import { CDP, endpoint, website } from '../src/cdp.js';
-import {
-  apply,
-  BROWSER_GUIDANCE,
-  claimProviders,
-  GUIDANCE,
-} from '../src/index.js';
+import { apply, BROWSER_GUIDANCE, GUIDANCE } from '../src/index.js';
 
 test('restricts debugging transport to loopback and navigation to HTTP(S)', () => {
   for (const value of [
@@ -110,7 +105,8 @@ test('context budget: tool definition and help stay small', async () => {
 test('registers search, fetch and guidance once DSH provides them', async () => {
   const sections = [],
     providers = { search: [], fetch: [] },
-    effects = [];
+    effects = [],
+    wanted = [];
   let fetchProvider = 'web-browser';
   const web = {
     config: { fetchProvider: { get: () => fetchProvider } },
@@ -121,7 +117,7 @@ test('registers search, fetch and guidance once DSH provides them', async () => 
     effect: () => {},
     tools: { register: () => {} },
     inject: (deps, callback) => {
-      if (deps.includes('settings')) return; // Delayed claim: tested below.
+      wanted.push(...deps);
       callback({
         web,
         effect: (fn) => effects.push(fn()),
@@ -135,6 +131,9 @@ test('registers search, fetch and guidance once DSH provides them', async () => 
   assert.equal(providers.search[0].id, 'web-browser');
   assert.equal(providers.fetch[0].id, 'web-browser');
   assert.equal(providers.search[0].available(), true);
+  // It only offers itself. Which provider DSH uses is the user's setting:
+  // the plugin never asks for DSH's settings, so it cannot write them.
+  assert.deepEqual([...new Set(wanted)].sort(), ['systemPrompt', 'web']);
   const [section] = sections;
   assert.equal(section.order, 5000);
   assert.equal(section.interpolate, false);
@@ -148,48 +147,4 @@ test('registers search, fetch and guidance once DSH provides them', async () => 
   // Also sent with every model request.
   for (const text of [GUIDANCE, BROWSER_GUIDANCE])
     assert.ok(text.length < 1400, `guidance is ${text.length}`);
-});
-test('claims web providers only when none usable is configured', async () => {
-  const missing = (id) =>
-    Object.assign(
-      new Error(`configured web provider "${id}" is not registered`),
-      {
-        code: 'WEB_PROVIDER_CONFIGURED_MISSING',
-      },
-    );
-  const installed = ['web-browser', 'deepseek-search-api', 'http'];
-  const run = async (search, fetch) => {
-    const writes = [];
-    const ref = (v) => ({ get: () => v });
-    const select = (id) => () => {
-      if (!installed.includes(id)) throw missing(id);
-    };
-    const outcome = await claimProviders(
-      {
-        config: { searchProvider: ref(search), fetchProvider: ref(fetch) },
-        selectSearchProvider: select(search),
-        selectFetchProvider: select(fetch),
-      },
-      { mutate: async (ns, ops) => writes.push([ns, ops]) },
-    );
-    return { outcome, writes };
-  };
-  // A removed plugin's provider and an unset one: claimed in one write.
-  const stale = await run('ddg', undefined);
-  assert.deepEqual(stale.writes, [
-    [
-      'web',
-      [
-        { op: 'set', path: ['searchProvider'], value: 'web-browser' },
-        { op: 'set', path: ['fetchProvider'], value: 'web-browser' },
-      ],
-    ],
-  ]);
-  assert.deepEqual(stale.outcome.before, {
-    searchProvider: 'ddg',
-    fetchProvider: undefined,
-  });
-  // The user's installed choices, and our own, stay.
-  assert.deepEqual((await run('deepseek-search-api', 'http')).writes, []);
-  assert.deepEqual((await run('web-browser', 'web-browser')).writes, []);
 });

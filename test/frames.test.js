@@ -265,3 +265,36 @@ test('navigation watcher reports loads, same-document changes and no-ops', async
   assert.equal(await other, null);
   watch.dispose();
 });
+test('a cancelled first action does not break page setup for later ones', async () => {
+  // Setup is shared: under the first caller's signal a cancel left it
+  // rejected for good, and every later action on the tab failed.
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const cdp = fakeCdp({
+    'Page.enable': () => gate,
+    'Page.getFrameTree': () => ({ frameTree: tree('main', 'https://a.test') }),
+  });
+  const ctx = new PageContext(cdp);
+  const cancelled = new AbortController();
+  const first = ctx.init(cancelled.signal);
+  cancelled.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  release({});
+  await ctx.init(new AbortController().signal);
+  assert.equal(cdp.calls.filter(([, m]) => m === 'Page.enable').length, 1);
+  assert.ok(cdp.calls.some(([, m]) => m === 'Target.setAutoAttach'));
+});
+test('a failed page setup starts over on the next action', async () => {
+  let attempts = 0;
+  const cdp = fakeCdp({
+    'Page.enable': () => {
+      if (!attempts++) throw new Error('CDP timeout: Page.enable');
+      return {};
+    },
+    'Page.getFrameTree': () => ({ frameTree: tree('main', 'https://a.test') }),
+  });
+  const ctx = new PageContext(cdp);
+  await assert.rejects(ctx.init(), /CDP timeout/);
+  await ctx.init();
+  assert.equal(attempts, 2);
+});

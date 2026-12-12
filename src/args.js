@@ -68,7 +68,7 @@ const MODES = {
   click: ['left', 'right', 'middle', 'double'],
   type: ['fill', 'insert', 'select', 'check', 'uncheck'],
   wait: ['visible', 'hidden', 'text', 'url', 'ready', 'networkidle'],
-  scroll: ['down', 'up', 'left', 'right', 'into'],
+  scroll: ['down', 'up', 'left', 'right', 'top', 'bottom', 'into'],
   dialog: ['inspect', 'accept', 'dismiss'],
   read: ['main', 'page', 'viewport'],
   logs: ['problems', 'requests', 'console'],
@@ -83,7 +83,16 @@ export function parseTarget(value) {
 }
 
 export function normalize(input) {
-  const { action, mode, text, target, offset, full, retry, ...rest } = input;
+  const { action, text, target, offset, full, retry, ...rest } = input;
+  let { mode } = rest;
+  delete rest.mode;
+  // Not in the schema, but what agents pass to scroll when they guess: an
+  // ignored direction would scroll the wrong way without a word.
+  const { direction, amount } = rest;
+  delete rest.direction;
+  delete rest.amount;
+  if (action === 'scroll' && mode === undefined && direction !== undefined)
+    mode = String(direction).toLowerCase();
   if (mode !== undefined && MODES[action] && !MODES[action].includes(mode))
     throw new Error(
       `${action} mode must be one of ${MODES[action].join('/')}.`,
@@ -168,11 +177,17 @@ export function normalize(input) {
         needTarget();
         args.intoView = true;
       } else {
-        const step = 600;
+        // amount: steps of 600 px up to 20, or a larger number as pixels.
+        const count = Math.round(Number(amount)) || 1;
+        const step =
+          count > 20 ? Math.min(count, 20_000) : 600 * Math.max(1, count);
+        const far = 10_000_000; // The browser stops at the page's edge.
         const [dx, dy] = {
           up: [0, -step],
           left: [-step, 0],
           right: [step, 0],
+          top: [0, -far],
+          bottom: [0, far],
         }[mode] ?? [0, step];
         args.deltaX = dx;
         args.deltaY = dy;

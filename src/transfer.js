@@ -10,7 +10,7 @@ import {
   stat,
   unlink,
 } from 'node:fs/promises';
-import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { stateDirectory } from './desktop.js';
 
 // The page reads the response stream chunk by chunk and each chunk goes
@@ -21,7 +21,8 @@ const CHUNK = 4 * 1024 * 1024;
 // a dot). One untouched this long was cut off by a quit or crash.
 const PARTIAL = /^\.download-[0-9a-f-]+\.part$/,
   STALE_PARTIAL_MS = 10 * 60 * 1000;
-const MAX_UPLOAD_FILES = 20;
+const MAX_UPLOAD_FILES = 20,
+  MAX_NAME = 120;
 
 // Downloads stay in a plugin-owned folder per chat; agents move them with their
 // own file tools, which remain subject to DSH's filesystem policy.
@@ -31,12 +32,18 @@ export function downloadsDirectory(session, base = stateDirectory()) {
 }
 
 export function sanitizeName(name) {
-  const clean = String(name ?? '')
+  let clean = String(name ?? '')
     .normalize('NFC')
     .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '_')
     .replace(/^[.\s]+/, '_')
-    .replace(/[.\s]+$/, '')
-    .slice(0, 120);
+    .replace(/[.\s]+$/, '');
+  if (clean.length > MAX_NAME) {
+    // Shorten the stem and keep the extension the file is opened by.
+    const ext = extname(clean),
+      kept = ext.length <= 12 ? ext : '';
+    clean =
+      clean.slice(0, MAX_NAME - kept.length).replace(/[.\s]+$/, '') + kept;
+  }
   return /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(clean)
     ? `_${clean}`
     : clean || 'download';
@@ -182,8 +189,11 @@ export async function resolveUploads(files, { cwd, roots }) {
     if (!(await stat(real)).isFile())
       throw new Error(`Not a regular file: ${file}`);
     const inside = allowed.some((root) => {
+      // Above the root is ".." or "../x"; a file named "..notes" is inside.
       const rel = relative(root, real);
-      return rel && !rel.startsWith('..') && !isAbsolute(rel);
+      return (
+        rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+      );
     });
     if (!inside)
       throw new Error(

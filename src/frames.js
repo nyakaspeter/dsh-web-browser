@@ -25,68 +25,74 @@ export class PageContext {
     this.inflight = new Map(); // request id -> url, still loading
     this.logs = new PageLogs(cdp);
   }
+  // Set up once and shared by every later action, so it does not run under
+  // the first caller's signal: a cancel would leave it half done, or failed,
+  // for good. The caller only stops waiting. A failed setup starts over.
   init(signal) {
-    this.ready ??= (async () => {
-      const cdp = this.cdp;
-      this.disposers.push(
-        cdp.on('Page.frameNavigated', ({ frame }, sessionId) => {
-          this.forget(sessionId, frame.id);
-          if (!frame.parentId && !sessionId) this.mainFrame = frame.id;
-        }),
-        cdp.on('Page.frameDetached', ({ frameId }, sessionId) =>
-          this.forget(sessionId, frameId),
-        ),
-        cdp.on('Target.attachedToTarget', (event) =>
-          this.adopt(event.sessionId, event.targetInfo),
-        ),
-        cdp.on('Target.detachedFromTarget', ({ sessionId }) => {
-          this.sessions.delete(sessionId);
-          for (const key of this.worlds.keys())
-            if (key.startsWith(`${sessionId}|`)) this.worlds.delete(key);
-        }),
-      );
-      // Track requests from first attach so network idle also sees requests
-      // that started before a wait began.
-      const done = ({ requestId }) => this.inflight.delete(requestId);
-      this.disposers.push(
-        cdp.on('Network.requestWillBeSent', (event, sessionId) => {
-          // Iframe documents finish in other sessions (out-of-process
-          // frames), possibly before tracking reaches them, so only the main
-          // document and main-frame-session subrequests count.
-          if (
-            sessionId ||
-            event.type === 'EventSource' ||
-            (event.type === 'Document' &&
-              this.mainFrame &&
-              event.frameId !== this.mainFrame)
-          )
-            return;
-          this.inflight.set(event.requestId, event.request?.url);
-        }),
-        cdp.on('Network.loadingFinished', done),
-        cdp.on('Network.loadingFailed', done),
-      );
-      for (const [sessionId, info] of cdp.children ?? [])
-        this.adopt(sessionId, info);
-      await cdp.call('Page.enable', {}, signal);
-      // Before the first load: present a plain Chrome identity so sites do
-      // not block the guest as an automated Electron browser.
-      await applyStealth(cdp, this.identity, signal);
-      // Background pages never have window focus; let them act focused.
-      await cdp
-        .call('Emulation.setFocusEmulationEnabled', { enabled: true }, signal)
-        .catch(() => {});
-      await this.main(signal).catch(() => {});
-      this.logs.listen();
-      await cdp.call('Network.enable', {}, signal).catch(() => {});
-      await this.logs.enable(undefined, signal);
-      // Older or restricted targets may refuse auto-attach; cross-origin
-      // out-of-process frames are then reported as inaccessible.
-      await cdp
-        .call('Target.setAutoAttach', autoAttach, signal)
-        .catch(() => {});
-    })();
-    return this.ready;
+    this.ready ??= this.setup().catch((error) => {
+      this.ready = null;
+      this.dispose();
+      throw error;
+    });
+    return abortable(this.ready, signal);
+  }
+  async setup() {
+    const cdp = this.cdp;
+    this.disposers.push(
+      cdp.on('Page.frameNavigated', ({ frame }, sessionId) => {
+        this.forget(sessionId, frame.id);
+        if (!frame.parentId && !sessionId) this.mainFrame = frame.id;
+      }),
+      cdp.on('Page.frameDetached', ({ frameId }, sessionId) =>
+        this.forget(sessionId, frameId),
+      ),
+      cdp.on('Target.attachedToTarget', (event) =>
+        this.adopt(event.sessionId, event.targetInfo),
+      ),
+      cdp.on('Target.detachedFromTarget', ({ sessionId }) => {
+        this.sessions.delete(sessionId);
+        for (const key of this.worlds.keys())
+          if (key.startsWith(`${sessionId}|`)) this.worlds.delete(key);
+      }),
+    );
+    // Track requests from first attach so network idle also sees requests
+    // that started before a wait began.
+    const done = ({ requestId }) => this.inflight.delete(requestId);
+    this.disposers.push(
+      cdp.on('Network.requestWillBeSent', (event, sessionId) => {
+        // Iframe documents finish in other sessions (out-of-process
+        // frames), possibly before tracking reaches them, so only the main
+        // document and main-frame-session subrequests count.
+        if (
+          sessionId ||
+          event.type === 'EventSource' ||
+          (event.type === 'Document' &&
+            this.mainFrame &&
+            event.frameId !== this.mainFrame)
+        )
+          return;
+        this.inflight.set(event.requestId, event.request?.url);
+      }),
+      cdp.on('Network.loadingFinished', done),
+      cdp.on('Network.loadingFailed', done),
+    );
+    for (const [sessionId, info] of cdp.children ?? [])
+      this.adopt(sessionId, info);
+    await cdp.call('Page.enable', {});
+    // Before the first load: present a plain Chrome identity so sites do
+    // not block the guest as an automated Electron browser.
+    await applyStealth(cdp, this.identity);
+    // Background pages never have window focus; let them act focused.
+    await cdp
+      .call('Emulation.setFocusEmulationEnabled', { enabled: true })
+      .catch(() => {});
+    await this.main().catch(() => {});
+    this.logs.listen();
+    await cdp.call('Network.enable', {}).catch(() => {});
+    await this.logs.enable();
+    // Older or restricted targets may refuse auto-attach; cross-origin
+    // out-of-process frames are then reported as inaccessible.
+    await cdp.call('Target.setAutoAttach', autoAttach).catch(() => {});
   }
   // Out-of-process iframe sessions: track them and enable the domains frame
   // reads and network-idle tracking need.
@@ -378,6 +384,18 @@ export class PageContext {
       throw new Error('Stale element reference; read the page again.');
     return { frame, ref: match[2] };
   }
+}
+// Stops waiting when the caller cancels; the work itself carries on.
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
 }
 const autoAttach = {
   autoAttach: true,

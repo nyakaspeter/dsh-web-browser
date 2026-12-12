@@ -22,6 +22,10 @@ function pageDOM(action, args) {
     }
   }
   walk(document);
+  // Pages that set scroll-behavior: smooth animate every scroll: positions
+  // read right after would still be the old ones, and a parked page may never
+  // finish the animation.
+  const INSTANT = { behavior: 'instant' };
   const visible = (e) => {
     const r = e.getBoundingClientRect(),
       s = e.ownerDocument.defaultView.getComputedStyle(e);
@@ -32,6 +36,21 @@ function pageDOM(action, args) {
       s.display !== 'none'
     );
   };
+  // Rendered text of a document, shadow root or element. A shadow root has no
+  // innerText, and its textContent would include style sheets and hidden
+  // nodes, so its rendered children are read one by one.
+  const textOf = (root) =>
+    root.body?.innerText ??
+    root.innerText ??
+    [...(root.children ?? [])]
+      .filter(
+        (e) =>
+          !['STYLE', 'SCRIPT', 'TEMPLATE'].includes(e.tagName) &&
+          e.ownerDocument.defaultView.getComputedStyle(e).display !== 'none',
+      )
+      .map((e) => e.innerText)
+      .filter(Boolean)
+      .join('\n');
   function target() {
     let e;
     if (args.ref) {
@@ -177,24 +196,21 @@ function pageDOM(action, args) {
     // asked for; controls always cover the whole page.
     let main = null;
     if (!scoped && args.scope !== 'page' && !args.frameOffset) {
+      // display: contents has no box of its own (MDN's main), yet it shows.
+      const rendered = (e) =>
+        visible(e) ||
+        e.ownerDocument.defaultView.getComputedStyle(e).display === 'contents';
       main =
-        [...document.querySelectorAll('main, [role="main"]')].find(visible) ??
+        [...document.querySelectorAll('main, [role="main"]')].find(rendered) ??
         null;
       const articles = [...document.querySelectorAll('article')].filter(
-        visible,
+        rendered,
       );
       if (!main && articles.length === 1) main = articles[0];
       if (main && main.innerText.trim().length < 200) main = null;
     }
     const text = (
-      main
-        ? [main.innerText]
-        : readRoots.map(
-            ({ root }) =>
-              root.body?.innerText ??
-              root.innerText ??
-              (root.host ? root.textContent : ''),
-          )
+      main ? [main.innerText] : readRoots.map(({ root }) => textOf(root))
     )
       .filter(Boolean)
       .join('\n')
@@ -205,7 +221,9 @@ function pageDOM(action, args) {
       readyState: document.readyState,
       ...(main ? { scope: 'main' } : {}),
       text: text.slice(0, maxText),
-      textLength: text.length,
+      // What can be paged through: offsets past the cap would read nothing.
+      textLength: Math.min(text.length, maxText),
+      ...(text.length > maxText ? { textCut: true } : {}),
       elements,
       total,
       ...(frames.length ? { inaccessibleFrames: frames } : {}),
@@ -271,11 +289,7 @@ function pageDOM(action, args) {
     if (args.condition === 'url')
       return location.href.includes(args.text ?? '');
     if (args.condition === 'text')
-      return roots.some(({ root }) =>
-        (root.body?.innerText ?? root.textContent ?? '').includes(
-          args.text ?? '',
-        ),
-      );
+      return roots.some(({ root }) => textOf(root).includes(args.text ?? ''));
     if (args.condition === 'ready') return document.readyState === 'complete';
     try {
       const e = target();
@@ -291,14 +305,17 @@ function pageDOM(action, args) {
     if (args.ref || args.selector) {
       const e = target();
       if (args.intoView) {
-        e.scrollIntoView({ block: 'center', inline: 'nearest' });
+        e.scrollIntoView({ block: 'center', inline: 'nearest', ...INSTANT });
         return { scrolledIntoView: true };
       }
-      e.scrollBy(args.deltaX, args.deltaY);
+      e.scrollBy({ left: args.deltaX, top: args.deltaY, ...INSTANT });
       return { x: e.scrollLeft, y: e.scrollTop };
     }
-    window.scrollBy(args.deltaX, args.deltaY);
-    return { x: scrollX, y: scrollY };
+    window.scrollBy({ left: args.deltaX, top: args.deltaY, ...INSTANT });
+    // end: nothing further down, unless the page loads more when it gets here.
+    const end =
+      scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
+    return { x: scrollX, y: scrollY, ...(end && { end }) };
   }
   const e = target(),
     win = e.ownerDocument.defaultView;
@@ -318,7 +335,7 @@ function pageDOM(action, args) {
   }
   if (action === 'point' || action === 'focus' || action === 'rect') {
     if (args.scroll !== false)
-      e.scrollIntoView({ block: 'center', inline: 'nearest' });
+      e.scrollIntoView({ block: 'center', inline: 'nearest', ...INSTANT });
     if (action === 'focus') {
       e.focus();
       return {
@@ -334,7 +351,7 @@ function pageDOM(action, args) {
       w = win;
     while (w !== window) {
       const f = w.frameElement;
-      f.scrollIntoView({ block: 'nearest' });
+      f.scrollIntoView({ block: 'nearest', ...INSTANT });
       const fr = f.getBoundingClientRect();
       x += fr.left + f.clientLeft;
       y += fr.top + f.clientTop;

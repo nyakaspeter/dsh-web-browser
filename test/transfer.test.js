@@ -59,6 +59,10 @@ test('download names come from headers or URLs and are filesystem-safe', () => {
   assert.equal(sanitizeName('CON.txt'), '_CON.txt');
   assert.equal(sanitizeName('a\u0000b'), 'a_b');
   assert.equal(sanitizeName('x'.repeat(300)).length, 120);
+  // A long name is shortened at the stem: the extension stays.
+  const long = sanitizeName(`${'x'.repeat(300)}.pdf`);
+  assert.equal(long.length, 120);
+  assert.ok(long.endsWith('x.pdf'));
 });
 test('downloads never overwrite existing files and stay per chat', async () => {
   const base = await mkdtemp(join(tmpdir(), 'dsh-dl-'));
@@ -77,6 +81,7 @@ test('uploads are confined to the working directory and downloads folder', async
     outside = join(root, 'secret');
   for (const dir of [cwd, downloads, outside]) await mkdir(dir);
   await writeFile(join(cwd, 'a.txt'), 'a');
+  await writeFile(join(cwd, '..notes.txt'), 'n');
   await writeFile(join(downloads, 'b.txt'), 'b');
   await writeFile(join(outside, 'key'), 'k');
   // Creating symlinks needs extra privileges on Windows; skip that case there.
@@ -89,6 +94,11 @@ test('uploads are confined to the working directory and downloads folder', async
     roots: [downloads],
   });
   assert.equal(files.length, 2);
+  // Only a path that leaves the folder is outside it, not a name with dots.
+  assert.equal(
+    (await resolveUploads(['..notes.txt'], { cwd, roots: [] })).length,
+    1,
+  );
   for (const bad of [
     join(outside, 'key'),
     ...(linked ? ['link'] : []),
