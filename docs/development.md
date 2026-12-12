@@ -37,6 +37,8 @@ Network-idle tracking counts the main document and main-frame-session requests o
 
 Plugin tabs acquire storage with a per-chat key (`dsh-web-browser:<session>`); search and fetch pages share `dsh-web-browser:web-engine:`, never DSH's workspace keys, so they never see the user's sign-ins.
 
+Guest pages present as plain Chrome. DSH's webview user agent carries the app name and an `Electron/<version>` token, its client hints list no Google Chrome brand, and Chromium reports `navigator.webdriver` while remote debugging is on — sites block that browser shape. The controller reads the host's UA and Chromium version from `/json/version` (cached per endpoint) and every `PageContext` applies, before the first load, an `Emulation.setUserAgentOverride` (UA only: Electron's protocol rejects the `userAgentMetadata` parameter) plus a document-start script that deletes `Navigator.prototype.webdriver` and rebuilds `navigator.userAgentData` with Google Chrome brands derived from the overridden UA. Out-of-process iframe sessions get both on adoption. `Sec-CH-UA` request headers cannot be rewritten through CDP emulation on Electron, so sites that check those headers strictly may still tell.
+
 The integration uses some undocumented session-specific sidebar APIs and webview attributes. `engines.dsh` is an open range (`>=0.2.0-rc.2`), so DSH does not block the plugin on updates; DSH ignores the `@deepseek-ai/dsh-*` peers when `engines.dsh` is present. Never pin those peers to an exact version. The client reports missing APIs as `DSH_INCOMPATIBLE` instead of failing silently, so after a DSH release run `npm run doctor` and the live tests, then update the tested version in the README. Avoid dumping application logs: they can contain credentials.
 
 ## After a DSH release

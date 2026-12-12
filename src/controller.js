@@ -10,6 +10,7 @@ import { interact } from './interactions.js';
 import { domExpression } from './page-dom.js';
 import { combineRead, prefixRefs, readLimits } from './read.js';
 import { ScreenshotGuard } from './screenshot.js';
+import { chromeVersion } from './stealth.js';
 import {
   downloadThroughPage,
   downloadsDirectory,
@@ -41,6 +42,8 @@ export class SidebarController {
     this.queues = new Map();
     this.connecting = new Map();
     this.targetCache = null;
+    // Named apart from the identity() method: an own property shadows it.
+    this.browserIdentity = undefined; // { userAgent, chromeVersion }, per endpoint
     this.disposed = false;
     this.screenshots = new ScreenshotGuard();
   }
@@ -137,6 +140,28 @@ export class SidebarController {
     if (!app) throw new Error('DSH application window not found');
     return app;
   }
+  // The host browser's own UA and Chromium version, from its /json/version:
+  // the guest pages imitate it so sites cannot block them as Electron.
+  async identity() {
+    if (this.browserIdentity === undefined) {
+      this.browserIdentity = null;
+      try {
+        const response = await fetch(`${this.base}/json/version`, {
+          signal: AbortSignal.timeout(3000),
+          redirect: 'error',
+        });
+        if (response.ok) {
+          const info = await response.json();
+          if (typeof info['User-Agent'] === 'string')
+            this.browserIdentity = {
+              userAgent: info['User-Agent'],
+              chromeVersion: chromeVersion(info.Browser) ?? undefined,
+            };
+        }
+      } catch {}
+    }
+    return this.browserIdentity;
+  }
   async clientStatus(main, signal, force = false) {
     if (!force && main.client && Date.now() - main.client.at < CLIENT_TTL)
       return main.client.value;
@@ -160,6 +185,7 @@ export class SidebarController {
       for (const c of [...this.connections.values()]) this.release(c);
       this.base = base;
       this.targetCache = null;
+      this.browserIdentity = undefined;
     }
     let all;
     try {
@@ -202,7 +228,7 @@ export class SidebarController {
           const lease = await invoke('lease', result.tabId);
           const page = await this.locate(app, main, lease, signal);
           page.lease = lease;
-          page.context ??= new PageContext(page);
+          page.context ??= new PageContext(page, await this.identity());
           await page.context.init(signal);
           this.pages.set(J([session, result.tabId]), page);
         } catch {
@@ -248,7 +274,7 @@ export class SidebarController {
       page.lease = lease;
       this.pages.set(tabKey, page);
     }
-    page.context ??= new PageContext(page);
+    page.context ??= new PageContext(page, await this.identity());
     await page.context.init(signal);
     return this.pageAction(page, args, {
       main,
