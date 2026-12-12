@@ -7,6 +7,7 @@ import {
   hideAutomation,
 } from '../src/stealth.js';
 import { PageContext } from '../src/frames.js';
+import { SidebarController } from '../src/controller.js';
 
 const ELECTRON_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) @deepseek-ai/dsh-desktop/0.2.2-rc.5 Chrome/152.0.7977.130 Electron/44.7.0 Safari/537.36';
@@ -163,4 +164,39 @@ test('PageContext without an identity leaves the page alone', async () => {
   const ctx = new PageContext(cdp);
   await ctx.init();
   assert.ok(!cdp.calls.some(([, m]) => m === 'Emulation.setUserAgentOverride'));
+});
+
+test('the controller identity method survives its cache field', async () => {
+  // A constructor field named `identity` shadowed the identity() method:
+  // the own property won, every call threw, and stealth was skipped.
+  const controller = new SidebarController({
+    endpoint: 'http://127.0.0.1:9',
+  });
+  assert.equal(typeof controller.identity, 'function');
+  controller.base = 'http://127.0.0.1:9'; // execute() sets this before use.
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    calls++;
+    assert.equal(url, 'http://127.0.0.1:9/json/version');
+    return {
+      ok: true,
+      json: async () => ({
+        'User-Agent': ELECTRON_UA,
+        Browser: 'Chrome/152.0.7977.130',
+      }),
+    };
+  };
+  try {
+    const identity = await controller.identity();
+    assert.deepEqual(identity, {
+      userAgent: ELECTRON_UA,
+      chromeVersion: '152.0.7977.130',
+    });
+    assert.equal(await controller.identity(), identity, 'cached');
+    assert.equal(calls, 1, 'fetched once');
+  } finally {
+    globalThis.fetch = realFetch;
+    controller.dispose();
+  }
 });

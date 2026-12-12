@@ -42,7 +42,8 @@ export class SidebarController {
     this.queues = new Map();
     this.connecting = new Map();
     this.targetCache = null;
-    this.identity = undefined; // { userAgent, chromeVersion }, per endpoint
+    // Named apart from the identity() method: an own property shadows it.
+    this.browserIdentity = undefined; // { userAgent, chromeVersion }, per endpoint
     this.disposed = false;
     this.screenshots = new ScreenshotGuard();
   }
@@ -142,8 +143,8 @@ export class SidebarController {
   // The host browser's own UA and Chromium version, from its /json/version:
   // the guest pages imitate it so sites cannot block them as Electron.
   async identity() {
-    if (this.identity === undefined) {
-      this.identity = null;
+    if (this.browserIdentity === undefined) {
+      this.browserIdentity = null;
       try {
         const response = await fetch(`${this.base}/json/version`, {
           signal: AbortSignal.timeout(3000),
@@ -152,14 +153,14 @@ export class SidebarController {
         if (response.ok) {
           const info = await response.json();
           if (typeof info['User-Agent'] === 'string')
-            this.identity = {
+            this.browserIdentity = {
               userAgent: info['User-Agent'],
               chromeVersion: chromeVersion(info.Browser) ?? undefined,
             };
         }
       } catch {}
     }
-    return this.identity;
+    return this.browserIdentity;
   }
   async clientStatus(main, signal, force = false) {
     if (!force && main.client && Date.now() - main.client.at < CLIENT_TTL)
@@ -184,7 +185,7 @@ export class SidebarController {
       for (const c of [...this.connections.values()]) this.release(c);
       this.base = base;
       this.targetCache = null;
-      this.identity = undefined;
+      this.browserIdentity = undefined;
     }
     let all;
     try {
