@@ -128,7 +128,7 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
     console,
   });
   return {
-    api: window.__dshSidebarControl,
+    api: window.__dshWebBrowser,
     acquired,
     calls,
     dispose: async () => {
@@ -319,9 +319,9 @@ test('plugin tabs use storage private to the calling chat', async () => {
     await api.open('A', 'https://example.org/2');
     await api.open('B', 'https://example.org');
     assert.deepEqual(acquired, [
-      'dsh-sidebar-control:A',
-      'dsh-sidebar-control:A',
-      'dsh-sidebar-control:B',
+      'dsh-web-browser:A',
+      'dsh-web-browser:A',
+      'dsh-web-browser:B',
     ]);
   } finally {
     await dispose();

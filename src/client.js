@@ -1,13 +1,15 @@
 /* Persistent webviews with a session-scoped DSH sidebar presentation. */
 window.__ModuleLoader__.load({
-  id: 'dsh-sidebar-browser-control',
+  id: 'dsh-web-browser',
   factory: (require) => {
     const React = require('react');
     const icons = require('@deepseek-ai/dsh-client-ui-primitives');
     // Keep BUILD synchronized with package.json; the compatibility test checks it.
-    const BUILD = '0.10.0',
+    const BUILD = '0.11.0',
       KIND = 'agent-browser',
-      PROVIDER = 'dsh-sidebar-browser-control';
+      PROVIDER = 'dsh-web-browser',
+      // Keep in sync with ENGINE in engine.js.
+      ENGINE = 'web-engine:';
     const h = React.createElement;
     const keyFor = (session, id) => JSON.stringify([session, id]);
 
@@ -74,7 +76,7 @@ window.__ModuleLoader__.load({
     // covers catalog installs, so this plugin's page gets its own tag beside
     // the version. GitHub is asked at most once a day per renderer.
     const RELEASES =
-      'https://api.github.com/repos/nyakaspeter/dsh-sidebar-browser-control/releases/latest';
+      'https://api.github.com/repos/nyakaspeter/dsh-web-browser/releases/latest';
     const newer = (a, b) => {
       const parse = (v) =>
         String(v)
@@ -89,7 +91,7 @@ window.__ModuleLoader__.load({
     let latestRelease;
     const latest = () =>
       (latestRelease ??= (async () => {
-        const key = 'dsh-sidebar-browser-control:latest-release';
+        const key = 'dsh-web-browser:latest-release';
         try {
           const cached = JSON.parse(localStorage.getItem(key) ?? 'null');
           if (cached && Date.now() - cached.checkedAt < 864e5) return cached;
@@ -163,16 +165,24 @@ window.__ModuleLoader__.load({
         panels = new Map();
       let disposed = false,
         backgroundSequence = 0;
+      // web_search and web_fetch run in hidden pages owned by no chat.
+      const engine = (session) => session.startsWith(ENGINE);
       const check = (session) => {
         if (typeof session !== 'string' || !session)
           throw new Error('A calling chat ID is required');
-        if (!sidebar.actionsFor(session))
+        if (!engine(session) && !sidebar.actionsFor(session))
           throw new Error('Calling chat is not loaded in this DSH window');
       };
       const nativeTab = (session, id) =>
-        sidebar
-          .tabsIn(session)
-          .find((t) => t.id === id && t.kind === 'browser');
+        engine(session)
+          ? undefined
+          : sidebar
+              .tabsIn(session)
+              .find((t) => t.id === id && t.kind === 'browser');
+      const chatOnly = (session) => {
+        if (engine(session))
+          throw new Error('Search and fetch pages cannot be shown');
+      };
       const nativeView = (session, id) =>
         [
           ...document.querySelectorAll(
@@ -288,7 +298,10 @@ window.__ModuleLoader__.load({
         try {
           // One private storage partition per chat, separate from DSH's
           // own browser tabs and from every other chat.
-          reservation = await bridge.acquire(`dsh-sidebar-control:${session}`);
+          // Search and fetch pages share one partition of their own.
+          reservation = await bridge.acquire(
+            `dsh-web-browser:${engine(session) ? ENGINE : session}`,
+          );
           if (disposed) throw new Error('Plugin was unloaded');
           container = document.createElement('div');
           Object.assign(container.style, {
@@ -296,8 +309,8 @@ window.__ModuleLoader__.load({
             zIndex: '20',
             ...parked,
           });
-          container.dataset.sidebarControlSession = session;
-          container.dataset.sidebarControlTab = tab.id;
+          container.dataset.webBrowserSession = session;
+          container.dataset.webBrowserTab = tab.id;
           const view = document.createElement('webview');
           view.dataset.sidebarBrowserFrame = 'webview';
           view.setAttribute('tabindex', '-1');
@@ -386,12 +399,14 @@ window.__ModuleLoader__.load({
         async open(session, value, background = true, options = {}) {
           check(session);
           const url = validURL(value);
+          if (!background) chatOnly(session);
           if (!background && sidebar.mounted.getSnapshot() === session)
             return openNative(session, url);
           return openOwned(session, url, background, options.deferLoad);
         },
         list(session) {
           check(session);
+          chatOnly(session);
           return [
             ...[...owned.values()]
               .filter((p) => p.session === session)
@@ -426,6 +441,7 @@ window.__ModuleLoader__.load({
         },
         focus(session, id) {
           check(session);
+          chatOnly(session);
           const actions = sidebar.actionsFor(session);
           if (nativeTab(session, id)) {
             actions.focusTab(session, id);
@@ -469,6 +485,7 @@ window.__ModuleLoader__.load({
         },
         hide(session, id) {
           check(session);
+          chatOnly(session);
           if (nativeTab(session, id)) {
             sidebar.actionsFor(session).setExpanded(session, false);
             return {
@@ -669,9 +686,7 @@ window.__ModuleLoader__.load({
           const update = () => {
             const p = pages.owned.get(key);
             if (!p) return;
-            if (
-              document.activeElement?.dataset.sidebarControlAddress !== tab.id
-            )
+            if (document.activeElement?.dataset.webBrowserAddress !== tab.id)
               setUrl(p.view.getURL());
             setNavigation({
               back: p.view.canGoBack(),
@@ -733,7 +748,7 @@ window.__ModuleLoader__.load({
               h('input', {
                 className: 'dsh-agent-browser-address',
                 'aria-label': 'Browser address',
-                'data-sidebar-control-address': tab.id,
+                'data-web-browser-address': tab.id,
                 spellCheck: false,
                 value: url,
                 onChange: (e) => setUrl(e.target.value),
@@ -801,10 +816,9 @@ window.__ModuleLoader__.load({
                 compatibilityError: missing.join(', '),
               }),
             };
-            window.__dshSidebarControl = api;
+            window.__dshWebBrowser = api;
             return () => {
-              if (window.__dshSidebarControl === api)
-                delete window.__dshSidebarControl;
+              if (window.__dshWebBrowser === api) delete window.__dshWebBrowser;
             };
           });
           return;
@@ -856,9 +870,9 @@ window.__ModuleLoader__.load({
         );
         slot('sidebar.right.pane.tab', Body);
         ctx.effect(() => {
-          if (window.__dshSidebarControl)
+          if (window.__dshWebBrowser)
             throw new Error('Sidebar control already loaded');
-          window.__dshSidebarControl = pages.api;
+          window.__dshWebBrowser = pages.api;
           const disposers = [
             sidebar.mounted.subscribe?.(layout.request),
             sidebar.openTabs?.subscribe?.(layout.request),
@@ -895,8 +909,8 @@ window.__ModuleLoader__.load({
               window.removeEventListener(event, onEvent, true);
             window.removeEventListener('pointermove', onPointer, true);
             document.removeEventListener('transitionrun', layout.animate, true);
-            if (window.__dshSidebarControl === pages.api)
-              delete window.__dshSidebarControl;
+            if (window.__dshWebBrowser === pages.api)
+              delete window.__dshWebBrowser;
             await pages.dispose();
           };
         });

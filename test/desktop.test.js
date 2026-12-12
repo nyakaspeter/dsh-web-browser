@@ -45,15 +45,15 @@ test('installation paths follow moved macOS, Windows, and Linux installs', () =>
 test('state directories use native platform conventions', () => {
   assert.equal(
     stateDirectory('darwin', {}, '/Users/test'),
-    '/Users/test/Library/Application Support/dsh-sidebar-browser-control',
+    '/Users/test/Library/Application Support/dsh-web-browser',
   );
   assert.equal(
     stateDirectory('win32', { LOCALAPPDATA: 'D:\\Local' }, 'C:\\Users\\test'),
-    'D:\\Local\\dsh-sidebar-browser-control',
+    'D:\\Local\\dsh-web-browser',
   );
   assert.equal(
     stateDirectory('linux', { XDG_STATE_HOME: '/state' }, '/home/test'),
-    '/state/dsh-sidebar-browser-control',
+    '/state/dsh-web-browser',
   );
 });
 

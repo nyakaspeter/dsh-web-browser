@@ -169,6 +169,43 @@ test('downloads stream from the page in chunks into the chat downloads folder', 
   assert.equal(await readFile(result.path, 'utf8'), '%PDF!');
   c.dispose();
 });
+test('downloads go to the chat working directory without overwriting', async () => {
+  const state = await dir(),
+    cwd = join(state, 'project');
+  await mkdir(cwd);
+  await writeFile(join(cwd, 'report.pdf'), 'mine');
+  const c = new SidebarController({
+    endpoint: 'http://127.0.0.1:1',
+    stateDir: state,
+  });
+  const page = fakePage({
+    dom: {
+      'async function inPageFetch': {
+        type: 'application/pdf',
+        url: 'https://site.test/files/report.pdf',
+      },
+      'async function readChunk': {
+        data: Buffer.from('%PDF!').toString('base64'),
+        done: true,
+      },
+      delete: true,
+    },
+  });
+  const result = await run(
+    c,
+    page,
+    {
+      action: 'download',
+      tabId: 't',
+      url: 'https://site.test/files/report.pdf',
+    },
+    { cwd },
+  );
+  assert.equal(result.path, join(cwd, 'report (1).pdf'));
+  assert.equal(await readFile(join(cwd, 'report.pdf'), 'utf8'), 'mine');
+  c.dispose();
+});
+
 test('a download the page cannot fetch fails with guidance instead of fetching host-side', async () => {
   const c = new SidebarController({
     endpoint: 'http://127.0.0.1:1',

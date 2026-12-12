@@ -1,8 +1,10 @@
-# DSH Sidebar Browser Control
+# DSH Web Browser
 
-Let DeepSeek Harness agents browse in the background and show pages in the sidebar when needed. Agents can also control manually opened browser tabs in their chat.
+Free web search and page fetching for DeepSeek Harness, with no API keys: DSH's own `web_search` and `web_fetch` tools run in a real browser, so pages that need JavaScript or block plain downloads (Reddit, for one) just work. Agents also get a `browser` tool to click, type, fill forms, take screenshots and show pages in the sidebar, including tabs you opened yourself.
 
-**Experimental · DSH Desktop 0.2.0-rc.2 or newer (tested through 0.2.1-rc.2)**
+**Experimental · DSH Desktop 0.2.0-rc.2 or newer (tested through 0.2.2-rc.5)**
+
+Formerly **dsh-sidebar-browser-control**. To switch, uninstall the old plugin first: both add the same browser tool. Downloads move to the new folder automatically.
 
 Startup supports macOS, Windows, and Linux. Desktop integration has been tested on macOS; Windows/Linux still need real-app validation.
 
@@ -11,7 +13,7 @@ Startup supports macOS, Windows, and Linux. Desktop integration has been tested 
 In **Plugins → Add plugin**, paste the GitHub repository URL:
 
 ```text
-https://github.com/nyakaspeter/dsh-sidebar-browser-control
+https://github.com/nyakaspeter/dsh-web-browser
 ```
 
 Enable the plugin, then fully quit and reopen DSH. Launch DSH normally—no terminal setup, path settings, or build step is needed. The plugin detects the running installation and its bundled runtime. It may relaunch DSH once to enable local debugging; it does not modify the app bundle.
@@ -24,6 +26,15 @@ DSH has no plugin auto-update. When a newer GitHub release exists, the plugin's 
 
 The plugin declares `engines.dsh >=0.2.0-rc.2`, so DSH updates no longer block it. It depends on some undocumented DSH internals; if a release changes them, `status` reports `DSH_INCOMPATIBLE` or a diagnostics warning instead of failing silently.
 
+## Search and fetch
+
+On DSH builds with a web provider setting (0.2.2 and newer), the plugin registers itself as the **Web browser (dsh-web-browser)** provider for both search and fetch. It selects itself automatically when no provider is configured, or when the configured one belongs to a plugin that is no longer installed; a provider you pick yourself on the **Plugins** page, under **Web search and fetch**, is left alone. The last takeover is recorded in `web-provider.json` in the state directory.
+
+- `web_search` loads one search engine's result page and returns its results: Bing first, then Brave, Startpage (Google's results) and DuckDuckGo when an engine fails or finds nothing. Google itself is not used: it blocks automated browsers with a CAPTCHA. Brave's result links are Brave redirects; `web_fetch` follows them to the real page.
+- `web_fetch` renders the page and returns its readable text, links, final URL and HTTP status. PDFs are downloaded through the page and returned as text, page by page. A PDF with no text layer (scanned pages) is kept in the plugin's `downloads/web-fetch` folder, and its path is returned so OCR or image tools can read it: DSH's embedded browser has no PDF viewer to screenshot.
+- Search and fetch run in up to three hidden tabs that belong to no chat. They share one cookie store of their own, separate from your chats and DSH's tabs, cleared when DSH quits. Idle tabs close after a minute.
+- DSH's window must be open: the pages run in it.
+
 ## Use
 
 Ask naturally:
@@ -34,19 +45,19 @@ Ask naturally:
 >
 > Fill in the form in my existing browser tab.
 
-Agents discover the `sidebar_browser` tool automatically. It supports reading pages (including cross-origin frames), clicking, typing, keypresses, scrolling, dragging, uploads, downloads, screenshots, and page debugging. Detailed instructions are available to the agent through `help`.
+Agents discover the `browser` tool automatically, and a short system prompt section tells them when to look things up instead of answering from memory, to read pages with `web_fetch` rather than shell commands, and when to show a page: when seeing it helps or the user has to act there. It supports reading pages (including cross-origin frames), clicking, typing, keypresses, scrolling, dragging, uploads, downloads, screenshots, and page debugging. Detailed instructions are available to the agent through `help`.
 
 - Requests like “open Google News” or “show me that page” reveal the sidebar, including when you imply wanting to see it. Questions like “what’s the latest news on Google News?” use background browsing and get an answer in chat. Explicit background requests stay hidden. Revealing an existing page preserves its running state.
 - Agents keep working when you switch chats. Each agent can access only its own chat’s tabs; that chat must remain loaded.
 - Existing native tabs keep DSH’s toolbar. Background tabs use a matching plugin toolbar, including when revealed.
 - Agent tabs use cookie storage private to their chat: tabs in one chat share it, but it is separate from other chats and from DSH’s own browser tabs, and it is cleared when DSH quits. Tabs you open yourself in DSH keep DSH’s storage.
-- Uploads only accept files inside the chat’s working directory or its browser downloads folder. Downloads (any size, streamed to disk; failed or interrupted ones leave no partial file) are saved to a per-chat folder in the plugin’s state directory: `~/Library/Application Support/dsh-sidebar-browser-control/downloads/` on macOS, `%LOCALAPPDATA%\dsh-sidebar-browser-control\downloads\` on Windows, `~/.local/state/dsh-sidebar-browser-control/downloads/` on Linux. DSH blocks the browser’s own downloads, so the plugin fetches files through the page with its cookies. Agents move them with their normal file tools.
+- Uploads only accept files inside the chat’s working directory or its browser downloads folder. Downloads (any size, streamed to disk; failed or interrupted ones leave no partial file, and existing files are never overwritten) are saved in the chat’s working directory. Chats without one, and scanned PDFs from `web_fetch`, use a per-chat folder in the plugin’s state directory: `~/Library/Application Support/dsh-web-browser/downloads/` on macOS, `%LOCALAPPDATA%\dsh-web-browser\downloads\` on Windows, `~/.local/state/dsh-web-browser/downloads/` on Linux. DSH blocks the browser’s own downloads, so the plugin fetches files through the page with its cookies.
 - Reads are plain text: the page's main content (when the page marks it) plus one line per control, paginated. `find` returns just the matching elements. The tool definition is about 480 tokens.
 - Console output and network requests are recorded per tab from the moment it opens; `logs` shows what is new since the last call.
 
 ## Tool actions
 
-One tool, `sidebar_browser`, provides these actions. Page actions generally require a `tabId` from `open` or `list`; `help` describes the full parameters.
+One tool, `browser`, provides these actions. Page actions generally require a `tabId` from `open` or `list`; `help` describes the full parameters.
 
 | Actions                          | Purpose                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
