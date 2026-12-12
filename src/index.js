@@ -34,7 +34,7 @@ export const PROVIDER_ID = 'web-browser';
 const PROVIDER_INFO = {
   title: 'Web browser (dsh-web-browser)',
   description: {
-    en: 'Free, no API key. Runs in a real browser, so pages that need JavaScript or block plain downloads work. Searches Bing, then Brave, Startpage and DuckDuckGo.',
+    en: 'Free, no API key. Runs in a real browser, so pages that need JavaScript or block plain downloads work. Searches Google, then Bing, Brave, Startpage and DuckDuckGo.',
   },
   available: () => true,
 };

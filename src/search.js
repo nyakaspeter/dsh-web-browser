@@ -1,9 +1,19 @@
 // Search engines web_search tries in order, read from their result pages in a
-// real browser. Brave links are its own redirects (search.brave.com/go/...):
-// they are returned as-is, since web_fetch follows them in the browser, with
-// the address Brave displays added to the snippet.
+// real browser. Google and Brave link through their own redirects (Google's
+// /goto tokens are opaque): they are returned as-is, since web_fetch follows
+// them in the browser, with the address the engine displays added to the
+// snippet.
 const q = encodeURIComponent;
 export const ENGINES = [
+  {
+    id: 'google',
+    url: (query) => `https://www.google.com/search?q=${q(query)}`,
+    result: 'div.MjjYud',
+    link: 'a:has(h3)',
+    title: 'h3',
+    snippet: '.VwiC3b',
+    site: 'cite',
+  },
   {
     id: 'bing',
     url: (query) => `https://www.bing.com/search?q=${q(query)}`,
