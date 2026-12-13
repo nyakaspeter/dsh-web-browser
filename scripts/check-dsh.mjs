@@ -55,6 +55,14 @@ const files = {
   tools: pkg('dsh-tools', 'lib/index.js'),
   web: pkg('dsh-web', 'lib/index.js'),
   webTools: pkg('dsh-tool-web', 'lib/index.js'),
+  webSettings: pkg('dsh-client-ui-settings-web-search', 'lib/client.js'),
+  primitives: pkg('dsh-client-ui-primitives', 'lib/client.js'),
+  plugins: pkg('dsh-client-ui-plugin-manager', 'lib/client.js'),
+  prompt: pkg('dsh-system-prompt', 'lib/index.js'),
+  sessions: pkg('dsh-session-store', 'lib/index.js'),
+  llm: pkg('dsh-llm', 'lib/index.js'),
+  attachments: pkg('dsh-attachment', 'lib/index.js'),
+  cwd: pkg('dsh-working-directory', 'lib/index.js'),
   preload: read('lib/preload-app.cjs'),
   main: read('lib/main.js'),
 };
@@ -93,6 +101,7 @@ const checks = [
     '"sidebar.right.pane.tab.title"',
     'useTabInfo',
     'keepMounted',
+    '"data-sidebar-right-open":',
   ].map((s) => [`sidebar service: ${s}`, () => has('right', s)]),
   ...[
     'dataset.sidebarBrowserFrame = "webview"',
@@ -137,6 +146,55 @@ const checks = [
       has('webTools', 'controller.abort(error);') &&
       has('webTools', 'DEFAULT_WEB_TOOL_TIMEOUT_MS = 3e4'),
   ],
+  [
+    // The README quotes both errors and says where the provider is selected.
+    'web providers: the selection errors and settings card the README names',
+    () =>
+      has('web', '" is not registered') &&
+      has('web', 'multiple usable web providers are registered') &&
+      has('webSettings', 'name: "plugins.item", id: "web-search"') &&
+      has('webSettings', 'title: "Web search and fetch"'),
+  ],
+  [
+    // The guidance section picks its text when the prompt is assembled.
+    'system prompt: a section text may be a function; TOOLS_SDK order',
+    () =>
+      has('prompt', 'typeof section.text === "function"') &&
+      has('prompt', 'TOOLS_SDK:'),
+  ],
+  // A missing icon breaks the plugin tab's toolbar when it renders.
+  ...[
+    'IconChevronLeftOutlineRegular',
+    'IconChevronRightOutlineRegular',
+    'IconRefreshOutlineRegular',
+    'IconLinkOutlineRegular',
+    'IconRightUpOutlineRegular',
+  ].map((s) => [
+    `toolbar icon: ${s}`,
+    () => has('primitives', `exports.${s} =`),
+  ]),
+  [
+    'plugin page: the update tag slot and the subject it reads',
+    () =>
+      has('plugins', 'renderSlot("plugins.detail.badge", { subject })') &&
+      has('plugins', 'kind: "bundle", pkg:'),
+  ],
+  // Screenshot delivery fails quietly (SCREENSHOT_UNAVAILABLE) without these.
+  ...[
+    ['sessions', 'requestHeader() {'],
+    ['sessions', 'config: header.config'],
+    ['llm', 'super(ctx, "llm")'],
+    ['llm', 'async resolveModelInfo(provider, model, signal)'],
+    ['llm', 'inputModalities'],
+    ['attachments', 'super(ctx, "attachments")'],
+    ['attachments', 'async saveImages(inputs)'],
+    ['attachments', 'imageHostPath(ref)'],
+  ].map(([key, s]) => [`screenshots: ${s}`, () => has(key, s)]),
+  // Uploads and downloads resolve the chat's working directory through it.
+  ...['super(ctx, "workingDirectory")', 'ensure(agent, signal)'].map((s) => [
+    `working directory: ${s}`,
+    () => has('cwd', s),
+  ]),
 ];
 
 let failed = 0;

@@ -2,7 +2,7 @@
 
 Free web search and page fetching for DeepSeek Harness, with no API keys: DSH's own `web_search` and `web_fetch` tools run in a real browser, so pages that need JavaScript or block plain downloads (Reddit, for one) just work. Agents also get a `browser` tool to click, type, fill forms, take screenshots and show pages in the sidebar, including tabs you opened yourself.
 
-**Experimental · DSH Desktop 0.2.0-rc.2 or newer (tested through 0.2.2-rc.5)**
+**Experimental · DSH Desktop 0.2.0-rc.2 or newer (tested through 0.3.0-rc.1)**
 
 Formerly **dsh-sidebar-browser-control**. To switch, uninstall the old plugin first: both add the same browser tool. Downloads move to the new folder automatically.
 
