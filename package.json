@@ -1,7 +1,8 @@
 {
   "name": "dsh-web-browser",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Real-browser web search, page fetching and browser control for DeepSeek Harness, with no API keys",
+  "icon": "./icon.svg",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nyakaspeter/dsh-web-browser.git"
@@ -24,7 +25,8 @@
     "ws": "^8.23.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2"
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2",
+    "@deepseek-ai/schemastery": ">=3.18.4"
   },
   "exports": {
     ".": "./src/index.js",
@@ -33,6 +35,7 @@
   },
   "files": [
     "src",
+    "icon.svg",
     "scripts/auto-restart.mjs",
     "README.md",
     "LICENSE",

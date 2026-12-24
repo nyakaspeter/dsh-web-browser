@@ -5,9 +5,11 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const icons = require('@deepseek-ai/dsh-client-ui-primitives');
     // Keep BUILD synchronized with package.json; the compatibility test checks it.
-    const BUILD = '0.14.0',
+    const BUILD = '0.15.0',
       KIND = 'agent-browser',
       PROVIDER = 'dsh-web-browser',
+      // The entry's ID in cordis.patch.yml, which names its settings.
+      ENTRY = 'web-browser',
       // Keep in sync with ENGINE in engine.js.
       ENGINE = 'web-engine:';
     const h = React.createElement;
@@ -157,6 +159,217 @@ window.__ModuleLoader__.load({
             },
             label,
           );
+    }
+
+    // ---- Settings --------------------------------------------------------
+    // The search engines in their default order. Keep in sync with ENGINES in
+    // search.js; a test checks it.
+    const ENGINES = [
+      ['startpage', 'Startpage', 'Shows Google’s results'],
+      ['bing', 'Bing'],
+      ['duckduckgo', 'DuckDuckGo'],
+      ['brave', 'Brave', 'Slower: its links are looked up one by one'],
+      ['google', 'Google', 'Slower: its links are looked up one by one'],
+    ];
+    const DEFAULT_ORDER = ENGINES.map(([id]) => id);
+    // A stored order can leave engines out: they follow, as on the host.
+    const fullOrder = (stored) => [
+      ...new Set([
+        ...(Array.isArray(stored) ? stored : []).filter((id) =>
+          DEFAULT_ORDER.includes(id),
+        ),
+        ...DEFAULT_ORDER,
+      ]),
+    ];
+    const moved = (order, id, by) => {
+      const from = order.indexOf(id),
+        to = from + by;
+      if (from < 0 || to < 0 || to >= order.length) return order;
+      const next = [...order];
+      [next[from], next[to]] = [next[to], next[from]];
+      return next;
+    };
+    const same = (a, b) => a.join() === b.join();
+    const FORM_LABELS = {
+      unavailable: 'These settings are not available right now.',
+      readOnly: 'Settings cannot be changed in this DSH.',
+      saveFailed: 'Not saved. Try again.',
+      save: 'Save',
+      saving: 'Saving…',
+    };
+    // `form` is DSH's store for this plugin's entry: accepted values in,
+    // edits out. Nothing is written before Save.
+    function createSettings(form) {
+      const subscribe = (listener) => form.subscribe(listener),
+        read = () => form.getSnapshot();
+      return function EngineSettings() {
+        const snapshot = React.useSyncExternalStore(subscribe, read);
+        const [draft, setDraft] = React.useState(null);
+        const [saving, setSaving] = React.useState(false);
+        const [failed, setFailed] = React.useState(false);
+        const list = React.useRef(null),
+          focus = React.useRef(null);
+        const saved = fullOrder(snapshot.value?.engines);
+        const order = draft ?? saved;
+        const locked = saving || !snapshot.writable;
+        // Moving a row in the document drops the focus of its buttons.
+        React.useLayoutEffect(() => {
+          const [id, by] = focus.current ?? [];
+          focus.current = null;
+          if (!id) return;
+          const row = list.current?.querySelector(`[data-engine="${id}"]`);
+          const buttons = [...(row?.querySelectorAll('button') ?? [])];
+          const button = buttons[by < 0 ? 0 : 1];
+          (button?.disabled
+            ? buttons.find((b) => !b.disabled)
+            : button
+          )?.focus();
+        }, [draft]);
+        const change = (next) => {
+          setFailed(false);
+          setDraft(next);
+        };
+        const save = async () => {
+          setSaving(true);
+          setFailed(false);
+          let accepted = false;
+          try {
+            // The default is stored as no choice, so it can still improve.
+            accepted = same(order, DEFAULT_ORDER)
+              ? await form.unset('engines')
+              : await form.set('engines', order);
+          } catch {}
+          setSaving(false);
+          if (accepted) setDraft(null);
+          else setFailed(true);
+        };
+        const arrow = (id, name, by) => {
+          const disabled = locked || moved(order, id, by) === order;
+          const label = `Move ${name} ${by < 0 ? 'up' : 'down'}`;
+          return h(
+            'button',
+            {
+              type: 'button',
+              title: label,
+              'aria-label': label,
+              disabled,
+              onClick: () => {
+                focus.current = [id, by];
+                change(moved(order, id, by));
+              },
+            },
+            h(
+              'svg',
+              { viewBox: '0 0 16 16', width: 16, height: 16, fill: 'none' },
+              h('path', {
+                d: by < 0 ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4',
+                stroke: 'currentColor',
+                strokeWidth: 1.5,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+              }),
+            ),
+          );
+        };
+        return h(
+          icons.SettingsForm,
+          {
+            labels: FORM_LABELS,
+            state: {
+              available: snapshot.status === 'ready',
+              writable: snapshot.writable,
+              dirty: !same(order, saved),
+              invalid: false,
+              saving,
+              failed,
+            },
+            onSave: () => void save(),
+            onDiscard: () => setDraft(null),
+          },
+          h(
+            'section',
+            {
+              className: 'dsh-web-browser-engines',
+              'aria-labelledby': 'dsh-web-browser-engines-title',
+            },
+            h('h4', { id: 'dsh-web-browser-engines-title' }, 'Search engines'),
+            h(
+              'p',
+              null,
+              'Searches ask the first engine. The next two add to it when it finds little, and all of them are asked when nothing is found.',
+            ),
+            h(
+              'ol',
+              { ref: list },
+              order.map((id, i) => {
+                const [, name, note] = ENGINES.find((e) => e[0] === id);
+                return h(
+                  'li',
+                  { key: id, 'data-engine': id },
+                  h('span', { className: 'position' }, i + 1),
+                  h(
+                    'span',
+                    { className: 'name' },
+                    name,
+                    note && h('small', null, note),
+                  ),
+                  arrow(id, name, -1),
+                  arrow(id, name, 1),
+                );
+              }),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'reset',
+                disabled: locked || same(order, DEFAULT_ORDER),
+                onClick: () => change(DEFAULT_ORDER),
+              },
+              'Use the default order',
+            ),
+          ),
+        );
+      };
+    }
+    const SETTINGS_STYLES = `
+.dsh-web-browser-engines h4{margin:0;font-size:13px;font-weight:600;line-height:1.5;color:var(--dsw-alias-label-primary)}
+.dsh-web-browser-engines p{margin:2px 0 10px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
+.dsh-web-browser-engines ol{margin:0;padding:0;list-style:none;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md)}
+.dsh-web-browser-engines li{display:flex;align-items:center;gap:4px;min-height:44px;padding:4px 8px 4px 12px;box-sizing:border-box}
+.dsh-web-browser-engines li+li{border-top:.5px solid var(--dsw-alias-border-l2)}
+.dsh-web-browser-engines .position{flex:0 0 20px;font-size:12px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.dsh-web-browser-engines .name{flex:1;min-width:0;font-size:13px;line-height:1.4;color:var(--dsw-alias-label-primary)}
+.dsh-web-browser-engines small{display:block;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.dsh-web-browser-engines button{appearance:none;border:0;background:transparent;font:inherit;cursor:pointer;color:var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm)}
+.dsh-web-browser-engines li button{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0}
+.dsh-web-browser-engines button:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-web-browser-engines button:disabled{opacity:.35;cursor:default}
+.dsh-web-browser-engines button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
+.dsh-web-browser-engines .reset{margin:8px 0 0 -6px;padding:4px 6px;font-size:12px}
+`;
+    // On the plugin's page under Plugins, on DSH builds that serve settings.
+    function registerSettings(ctx) {
+      ctx.inject?.(['configForms', 'slots'], (inner) => {
+        if (typeof icons.SettingsForm !== 'function') return;
+        inner.effect(() => {
+          const style = document.createElement('style');
+          style.textContent = SETTINGS_STYLES;
+          document.body.append(style);
+          return () => style.remove();
+        });
+        const Settings = createSettings(inner.configForms.get(ENTRY));
+        inner.effect(() =>
+          inner.configForms.whileServed([ENTRY], () =>
+            inner.slots.inject('plugins.bundle.config', () =>
+              inner.slots.register(
+                { name: 'plugins.bundle.config', key: PROVIDER },
+                Settings,
+              ),
+            ),
+          ),
+        );
+      });
     }
 
     // ---- Page registry and agent API ---------------------------------------
@@ -834,6 +1047,8 @@ window.__ModuleLoader__.load({
     return {
       inject: ['sidebarRight', 'sidebarRightTabs', 'slots'],
       apply(ctx) {
+        // First: search order matters even where the sidebar has changed.
+        registerSettings(ctx);
         const sidebar = ctx.sidebarRight,
           bridge = window.dshDesktop?.browser;
         const missing = missingApis(ctx, sidebar, bridge);

@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { deadline } from './interactions.js';
 import { PageLogs } from './logs.js';
+import { isRedirect } from './search.js';
 import { applyStealth } from './stealth.js';
 // Execution contexts for one guest page connection. Plugin DOM code runs in a
 // CDP isolated world: pages cannot observe or monkeypatch it, and stored element
@@ -243,6 +244,62 @@ export class PageContext {
       },
       dispose: () => offs.splice(0).forEach((off) => off()),
     };
+  }
+  // Where a search engine's redirect link leads: opened as a click opens it,
+  // and stopped before the page it leads to is asked for. null when the engine
+  // shows something else instead, or takes too long.
+  async follow(url, timeoutMs, signal) {
+    const { combined } = deadline(timeoutMs, signal);
+    const { frameId: top } = await this.main(signal);
+    let off;
+    const left = new Promise((resolve) => {
+      off = this.cdp.on(
+        'Fetch.requestPaused',
+        ({ requestId, request, frameId }, sessionId) => {
+          const leaves =
+            !sessionId && frameId === top && !isRedirect(request.url);
+          void this.cdp
+            .call(
+              leaves ? 'Fetch.failRequest' : 'Fetch.continueRequest',
+              { requestId, ...(leaves && { errorReason: 'Aborted' }) },
+              undefined,
+              sessionId,
+            )
+            .catch(() => {});
+          if (leaves) resolve(request.url + (request.urlFragment ?? ''));
+        },
+      );
+    });
+    try {
+      // Two Brave links differ only after the #: from one to the next would
+      // not load anything.
+      await this.cdp.call('Page.navigate', { url: 'about:blank' }, combined);
+      await this.cdp.call(
+        'Fetch.enable',
+        {
+          patterns: [
+            {
+              urlPattern: '*',
+              resourceType: 'Document',
+              requestStage: 'Request',
+            },
+          ],
+        },
+        combined,
+      );
+      // Not waited for: it only ends once the link has led somewhere.
+      void this.cdp.call('Page.navigate', { url }).catch(() => {});
+      return await abortable(left, combined);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (combined.aborted) return null;
+      throw error;
+    } finally {
+      off();
+      // A link still loading would cancel the tab's next navigation.
+      await this.cdp.call('Page.stopLoading').catch(() => {});
+      await this.cdp.call('Fetch.disable').catch(() => {});
+    }
   }
   // Idle: the document finished loading (covers requests from before the
   // plugin attached) and no tracked request was in flight for 500 ms.

@@ -6,7 +6,13 @@ import { dirname, join } from 'node:path';
 import { sanitizeName } from './transfer.js';
 import { markdownExpression } from './markdown.js';
 import { pdfPages, pdfStart, pdfText } from './pdf.js';
-import { ENGINES, extractExpression } from './search.js';
+import {
+  destination,
+  extractExpression,
+  isRedirect,
+  orderedEngines,
+  pageKey,
+} from './search.js';
 
 // Owner IDs of the pool's pages; keep the prefix in sync with client.js.
 export const ENGINE = 'web-engine:';
@@ -24,6 +30,17 @@ const POOL = 3,
   FETCH_MS = 25_000,
   // Less than this is not worth starting another search engine for.
   ENGINE_MIN_MS = 2500,
+  // Fewer results than this are topped up by the other engines among the
+  // user's first few, for at most this long. The rest are for when nothing is
+  // found: more engines mean slower searches and more bot checks.
+  ENOUGH = 5,
+  TOP_ENGINES = 3,
+  TOP_UP_MS = 8000,
+  // How long one result link gets to show where it leads.
+  FOLLOW_MS = 2500,
+  // From one link to the next: opened in a burst, they bring up a bot check.
+  // Ten links at this pace fit into SEARCH_MS.
+  FOLLOW_GAP_MS = 2000,
   // How long a bot check gets to pass by itself.
   CHECK_MS = 8000,
   MARKDOWN_CHARS = 50_000,
@@ -74,6 +91,7 @@ export class WebEngine {
       pool = POOL,
       idleMs = IDLE_MS,
       searchMs = SEARCH_MS,
+      topUpMs = TOP_UP_MS,
       fetchMs = FETCH_MS,
       checkMs = CHECK_MS,
       emptyMs = EMPTY_MS,
@@ -82,11 +100,16 @@ export class WebEngine {
       growWaitMs = GROW_WAIT_MS,
       growAskMs = GROW_ASK_MS,
       growStepMs = 150,
+      followMs = FOLLOW_MS,
+      followGapMs = FOLLOW_GAP_MS,
+      // The engine IDs in the user's order, asked for on every search.
+      order = () => undefined,
     } = {},
   ) {
     this.controller = controller;
     this.idleMs = idleMs;
     this.searchMs = searchMs;
+    this.topUpMs = topUpMs;
     this.fetchMs = fetchMs;
     this.checkMs = checkMs;
     this.emptyMs = emptyMs;
@@ -95,6 +118,9 @@ export class WebEngine {
     this.growWaitMs = growWaitMs;
     this.growAskMs = growAskMs;
     this.growStepMs = growStepMs;
+    this.followMs = followMs;
+    this.followGapMs = followGapMs;
+    this.order = order;
     this.slots = Array.from({ length: pool }, (_, i) => ({
       session: `${ENGINE}${i + 1}`,
       tabId: null,
@@ -105,6 +131,8 @@ export class WebEngine {
     this.disposed = false;
     this.resting = new Map(); // engine id -> time it may be tried first again
     this.misses = new Map(); // engine id -> searches in a row it found nothing
+    this.refused = new Map(); // engine id -> time its links may be followed again
+    this.nextFollow = new Map(); // engine id -> time its next link may be opened
     this.lastPdf = null; // { address, requested, parsed, statusCode, at }
   }
 
@@ -261,11 +289,23 @@ export class WebEngine {
     );
   }
 
-  // Engines in the order to try them: those resting after a block page or
-  // repeated misses go last, so they are still asked when the others fail.
+  // Engines in the order to try them, the user's: those resting after a block
+  // page or repeated misses go last, so they are still asked when the others
+  // fail.
   engines(now = Date.now()) {
-    const resting = (engine) => (this.resting.get(engine.id) ?? 0) > now;
-    return [...ENGINES.filter((e) => !resting(e)), ...ENGINES.filter(resting)];
+    const resting = (engine) => this.isResting(engine, now);
+    const engines = orderedEngines(this.order());
+    return [...engines.filter((e) => !resting(e)), ...engines.filter(resting)];
+  }
+
+  isResting(engine, now = Date.now()) {
+    return (this.resting.get(engine.id) ?? 0) > now;
+  }
+
+  // Whether an engine is asked to add to results another one found.
+  topsUp(engine) {
+    const top = orderedEngines(this.order()).slice(0, TOP_ENGINES);
+    return top.includes(engine) && !this.isResting(engine);
   }
 
   // One engine's results for a query, or that it showed a block page.
@@ -279,7 +319,16 @@ export class WebEngine {
         results: [],
         loading: true,
       }));
-      if (found.results.length) return { results: found.results };
+      if (found.results.length)
+        return {
+          results: await this.reveal(
+            slot,
+            engine,
+            found.results,
+            signal,
+            until,
+          ),
+        };
       // Loaded with nothing: no results, a block page or a layout change.
       const waited = Date.now() - start;
       if (
@@ -292,16 +341,67 @@ export class WebEngine {
     }
   }
 
-  // One query: engines in order until one returns results. A query that
+  // Results with the addresses their redirect links lead to, for the engines
+  // that give nothing else. The links are opened in order with a pause between
+  // them, which searches that run together share, for as long as there is time.
+  // An engine that shows a check instead has its links left alone for a while.
+  // Results not looked up keep their redirects.
+  async reveal(slot, engine, results, signal, until) {
+    const revealed = [...results];
+    for (const [i, result] of results.entries()) {
+      if (!isRedirect(result.url)) continue;
+      const turn = Math.max(Date.now(), this.nextFollow.get(engine.id) ?? 0);
+      if (until - turn < Math.min(500, this.followMs)) break;
+      if (this.leftAlone(engine)) break;
+      this.nextFollow.set(engine.id, turn + this.followGapMs);
+      await delay(turn - Date.now(), undefined, { signal });
+      if (this.leftAlone(engine)) break; // Another search met the check.
+      const timeoutMs = Math.max(
+        1,
+        Math.min(this.followMs, until - Date.now()),
+      );
+      let led;
+      try {
+        led = await this.call(
+          slot,
+          { action: 'follow', tabId: slot.tabId, url: result.url, timeoutMs },
+          signal,
+        );
+      } catch {
+        signal?.throwIfAborted();
+      }
+      const url = led?.url && destination(led.url);
+      if (!url || blockPage({ url })) {
+        // Cut short by the search's own deadline says nothing about the engine.
+        if (url || timeoutMs === this.followMs)
+          this.refused.set(engine.id, Date.now() + BLOCKED_MS);
+        break;
+      }
+      revealed[i] = { ...result, url };
+    }
+    // Two links can lead to the same page.
+    const seen = new Set();
+    return revealed.filter(({ url }) => !seen.has(url) && seen.add(url));
+  }
+
+  leftAlone(engine) {
+    return (this.refused.get(engine.id) ?? 0) > Date.now();
+  }
+
+  // One query: engines in order until there are enough results. A query that
   // finds nothing is an answer, not a failure: DSH runs the queries of one
   // call together and a failure would cancel the others. Only a browser that
   // cannot be used at all throws.
   async search({ query, maxResults = 10 }, signal) {
-    const until = Date.now() + this.searchMs;
+    let until = Date.now() + this.searchMs;
     const notes = [],
-      missed = [];
+      missed = [],
+      sources = [],
+      seen = new Set(),
+      enough = Math.min(ENOUGH, maxResults);
     let reached = false;
     for (const engine of this.engines()) {
+      if (sources.length && !this.topsUp(engine)) continue;
       if (until - Date.now() < ENGINE_MIN_MS) {
         notes.push('out of time');
         break;
@@ -314,6 +414,19 @@ export class WebEngine {
           until - ENGINE_MIN_MS,
         );
         reached = true;
+        if (results.length && sources.length) {
+          // More for a thin result, after what is there: engines pad a rare
+          // query with loose matches. A link still hidden behind a redirect
+          // could be any of the pages already found, so it is left out.
+          for (const result of results) {
+            const key = pageKey(result.url);
+            if (isRedirect(result.url) || seen.has(key)) continue;
+            seen.add(key);
+            sources.push(result);
+          }
+          if (sources.length >= enough) break;
+          continue;
+        }
         if (results.length) {
           this.misses.delete(engine.id);
           this.resting.delete(engine.id);
@@ -323,7 +436,11 @@ export class WebEngine {
             this.misses.set(id, misses);
             if (misses >= MISSES) this.rest(id, MISSED_MS);
           }
-          return { sources: results, truncated: false };
+          sources.push(...results);
+          if (sources.length >= enough) break;
+          for (const { url } of results) seen.add(pageKey(url));
+          until = Math.min(until, Date.now() + this.topUpMs);
+          continue;
         }
         if (blocked) {
           this.rest(engine.id, BLOCKED_MS);
@@ -343,6 +460,8 @@ export class WebEngine {
         notes.push(`${engine.id}: ${error.message}`);
       }
     }
+    if (sources.length)
+      return { sources: sources.slice(0, maxResults), truncated: false };
     const tried = notes.filter((note) => note !== 'out of time');
     if (!reached && tried.length)
       throw new Error(`Search failed (${notes.join('; ')})`);
@@ -429,6 +548,12 @@ export class WebEngine {
     ).catch(() => {});
     state =
       (await this.extract(slot, READY, signal).catch(() => null)) ?? state;
+    // The check may have passed while the page settled.
+    if (stuck)
+      stuck = botCheck(
+        state,
+        await this.extract(slot, LOOK, signal).catch(() => null),
+      );
     const reported = reportedUrl(url, state.url);
     const { content, truncated } = await this.content(
       slot,
@@ -703,6 +828,8 @@ const CHECKING =
   /just a moment|checking (your|if|the)|not a (ro)?bot|verif(y|ying) (you|that)|one moment|please wait|being redirected|security check/i;
 export function botCheck(state, look) {
   if (!look || !/html/i.test(state?.contentType ?? '')) return false;
+  // Still on a search engine's redirect: it is checking the browser first.
+  if (isRedirect(state.url)) return true;
   if (look.chars > 1500 || !look.scripts) return false;
   return (
     [403, 429, 503].includes(state.status) ||

@@ -57,6 +57,7 @@ const files = {
   webTools: pkg('dsh-tool-web', 'lib/index.js'),
   webSettings: pkg('dsh-client-ui-settings-web-search', 'lib/client.js'),
   primitives: pkg('dsh-client-ui-primitives', 'lib/client.js'),
+  forms: pkg('dsh-client-ui-settings', 'lib/client.js'),
   plugins: pkg('dsh-client-ui-plugin-manager', 'lib/client.js'),
   prompt: pkg('dsh-system-prompt', 'lib/index.js'),
   sessions: pkg('dsh-session-store', 'lib/index.js'),
@@ -179,6 +180,18 @@ const checks = [
       has('plugins', 'renderSlot("plugins.detail.badge", { subject })') &&
       has('plugins', 'kind: "bundle", pkg:'),
   ],
+  // Without these the search engine order cannot be edited in DSH.
+  ...[
+    [
+      'plugins',
+      'renderSlot("plugins.bundle.config", { view: "page" }, { entryKey: pkg.name })',
+    ],
+    ['primitives', 'exports.SettingsForm ='],
+    ['forms', 'super(ctx, "configForms")'],
+    ['forms', 'whileServed(namespaces, register) {'],
+    ['forms', 'unset(field) {'],
+  ].map(([key, s]) => [`settings page: ${s}`, () => has(key, s)]),
+  ['plugin icon: read from the package', () => has('boot', 'function iconOf(')],
   // Screenshot delivery fails quietly (SCREENSHOT_UNAVAILABLE) without these.
   ...[
     ['sessions', 'requestHeader() {'],

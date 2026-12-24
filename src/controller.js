@@ -481,6 +481,11 @@ export class SidebarController {
       // Internal to the search and fetch engine: isolated-world evaluation.
       case 'extract':
         return frames.evaluate(undefined, args.expression, signal);
+      // Internal too: the address a search engine's redirect link leads to.
+      case 'follow':
+        return {
+          url: await frames.follow(website(args.url), args.timeoutMs, signal),
+        };
       case 'screenshot':
         return this.screenshot(page, main, args, session, signal, dom, {
           invoke,
