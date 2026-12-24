@@ -10,6 +10,7 @@ import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { SidebarController } from '../src/controller.js';
 import { WebEngine } from '../src/engine.js';
+import { isRedirect } from '../src/search.js';
 import { TEXT_PDF, longPdf } from '../test/pdf-fixtures.js';
 
 const ARTICLE = `<!doctype html><title>Web test article</title>
@@ -183,6 +184,9 @@ export async function webTest({
       assert.ok(page.text.length > 5000);
       return `${page.text.length} characters${page.truncated ? ', with section addresses to read on' : ''}`;
     });
+    // Links that name the search engine and not the page: only Brave and
+    // Google, asked last, may leave the model any.
+    let redirects = 0;
     const hits = (result, query) => {
       assert.ok(
         result.sources.length >= 3,
@@ -191,6 +195,7 @@ export async function webTest({
       );
       for (const source of result.sources) {
         assert.match(source.url, /^https?:\/\//);
+        redirects += isRedirect(source.url);
         assert.ok(source.title);
       }
       return `${result.sources.length} results, first from ${new URL(result.sources[0].url).hostname}`;
@@ -202,8 +207,8 @@ export async function webTest({
       first = result.sources[0]?.url;
       return hits(result, query);
     });
-    // What the model does next. Google and Brave link through redirects of
-    // their own: the page reached must be reported, not the redirect.
+    // What the model does next. When only Brave or Google had results, the
+    // link can be a redirect: the page reached must be reported, not that.
     await check(
       'fetch: a search result opens and reports its real address',
       async () => {
@@ -241,6 +246,9 @@ export async function webTest({
         return result.content.slice(0, 160);
       },
     );
+    await check('search: results carry the real addresses', async () => {
+      assert.equal(redirects, 0, `${redirects} links were redirects`);
+    });
     const resting = [...engine.resting.keys()];
     if (resting.length)
       console.log(

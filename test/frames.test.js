@@ -298,3 +298,53 @@ test('a failed page setup starts over on the next action', async () => {
   await ctx.init();
   assert.equal(attempts, 2);
 });
+
+test('following a link stops before the page it leads to is asked for', async () => {
+  const link = 'https://www.google.com/goto?url=x';
+  const paused = (requestId, url, frameId = 'main', urlFragment) =>
+    cdp.emit('Fetch.requestPaused', {
+      requestId,
+      frameId,
+      request: { url, urlFragment },
+    });
+  const cdp = fakeCdp({
+    'Page.getFrameTree': () => ({ frameTree: tree('main', 'https://a.test') }),
+    'Page.navigate': ({ url }) => {
+      if (url !== link) return {};
+      paused('1', link);
+      paused('2', 'https://ads.test/', 'frame');
+      paused('3', 'https://r.test/page', 'main', '#part');
+      return {};
+    },
+  });
+  const ctx = new PageContext(cdp);
+  assert.equal(await ctx.follow(link, 1000), 'https://r.test/page#part');
+  assert.deepEqual(
+    cdp.calls
+      .filter(([, method]) => /^Fetch\.\w+Request$/.test(method))
+      .map(([, method, { requestId }]) => [method, requestId]),
+    [
+      ['Fetch.continueRequest', '1'],
+      ['Fetch.continueRequest', '2'],
+      ['Fetch.failRequest', '3'],
+    ],
+  );
+  assert.equal(cdp.calls.at(-1)[1], 'Fetch.disable');
+});
+test('a link that leads nowhere is given up, and a cancel is passed on', async () => {
+  const cdp = fakeCdp({
+    'Page.getFrameTree': () => ({ frameTree: tree('main', 'https://a.test') }),
+  });
+  const ctx = new PageContext(cdp);
+  const link = 'https://search.brave.com/go/v1#x';
+  assert.equal(await ctx.follow(link, 30), null);
+  // Left loading, it would cancel the tab's next navigation.
+  assert.deepEqual(
+    cdp.calls.slice(-2).map(([, method]) => method),
+    ['Page.stopLoading', 'Fetch.disable'],
+  );
+  const stop = new AbortController();
+  const waiting = ctx.follow(link, 5000, stop.signal);
+  stop.abort(new Error('cancelled'));
+  await assert.rejects(waiting, /cancelled/);
+});

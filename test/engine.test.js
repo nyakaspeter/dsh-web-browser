@@ -15,6 +15,7 @@ import {
   jsonPage,
   reportedUrl,
 } from '../src/engine.js';
+import { ENGINES } from '../src/search.js';
 import { EMPTY_PDF, TEXT_PDF } from './pdf-fixtures.js';
 
 // A controller that serves scripted pages by URL. A page may be a function
@@ -81,6 +82,9 @@ function fakeController(pages) {
           if (page.throws) throw new Error(page.throws);
           return { results: page.results ?? [], loading: false };
         }
+        // Where a result link leads: page.leads of the link's own page.
+        case 'follow':
+          return { url: pages(args.url).leads ?? null };
         case 'read':
           return pages(location.get(key)).read;
         case 'logs':
@@ -94,19 +98,20 @@ function fakeController(pages) {
   };
 }
 const HIT = [{ url: 'https://r.test/', title: 'R' }];
-const quick = { idleMs: 10, emptyMs: 5, resultsMs: 50 };
+const quick = { idleMs: 10, emptyMs: 5, resultsMs: 50, followGapMs: 1 };
 
 test('search falls through engines until one has results', async () => {
   const controller = fakeController((url) =>
-    url.includes('google.com') || url.includes('bing.com')
+    url.includes('startpage.com') || url.includes('bing.com')
       ? { throws: 'blocked' }
-      : url.includes('brave.com')
+      : url.includes('duckduckgo.com')
         ? { results: [] }
         : { results: HIT },
   );
   const engine = new WebEngine(controller, quick);
   const result = await engine.search({ query: 'x', maxResults: 5 });
   assert.deepEqual(result, { sources: HIT, truncated: false });
+  assert.ok(controller.calls.some(([, , url]) => /brave/.test(url ?? '')));
   // Pages belong to the engine, never to a chat.
   assert.ok(controller.calls.every(([session]) => session.startsWith(ENGINE)));
   await engine.dispose();
@@ -121,7 +126,7 @@ test('a query with no results is an answer, so the other queries survive', async
   assert.deepEqual(result.sources, []);
   assert.match(
     result.content,
-    /^No results for "zxqv" \(google: no results; bing: no results; brave: no results; startpage: no results; duckduckgo: no results\)/,
+    /^No results for "zxqv" \(startpage: no results; bing: no results; duckduckgo: no results; brave: no results; google: no results\)/,
   );
   // Nothing found anywhere says nothing against an engine.
   assert.equal(engine.resting.size, 0);
@@ -138,18 +143,15 @@ test('search fails only when no engine could be reached', async () => {
   };
   await assert.rejects(
     engine.search({ query: 'x' }),
-    /^Error: Search failed \(google: Browser unavailable; bing: /,
+    /^Error: Search failed \(startpage: Browser unavailable; bing: /,
   );
   await engine.dispose();
 });
 
 test('a blocked engine is not waited for, and is asked last for a while', async () => {
   const controller = fakeController((url) =>
-    url.includes('google.com')
-      ? {
-          finalUrl: 'https://www.google.com/sorry/index?continue=x',
-          status: 429,
-        }
+    url.includes('startpage.com')
+      ? { finalUrl: 'https://www.startpage.com/sp/captcha', status: 429 }
       : { results: HIT },
   );
   // A long wait for results would show: the block page must not be polled.
@@ -158,26 +160,265 @@ test('a blocked engine is not waited for, and is asked last for a while', async 
   assert.deepEqual(first.sources, HIT);
   assert.deepEqual(
     engine.engines().map((e) => e.id),
-    ['bing', 'brave', 'startpage', 'duckduckgo', 'google'],
+    ['bing', 'duckduckgo', 'brave', 'google', 'startpage'],
   );
   controller.calls.length = 0;
   await engine.search({ query: 'b' });
-  assert.ok(!controller.calls.some(([, , url]) => /google/.test(url ?? '')));
+  assert.ok(!controller.calls.some(([, , url]) => /startpage/.test(url ?? '')));
   // Once the rest is over it leads again.
-  assert.equal(engine.engines(Date.now() + 16 * 60_000)[0].id, 'google');
+  assert.equal(engine.engines(Date.now() + 16 * 60_000)[0].id, 'startpage');
   await engine.dispose();
 });
 
 test('an engine that keeps finding nothing where the next one does, rests', async () => {
   const controller = fakeController((url) =>
-    url.includes('google.com') ? { results: [] } : { results: HIT },
+    url.includes('startpage.com') ? { results: [] } : { results: HIT },
   );
   const engine = new WebEngine(controller, quick);
   await engine.search({ query: 'a' });
-  assert.equal(engine.engines()[0].id, 'google', 'once can be the query');
+  assert.equal(engine.engines()[0].id, 'startpage', 'once can be the query');
   await engine.search({ query: 'b' });
-  assert.equal(engine.engines().at(-1).id, 'google');
+  assert.equal(engine.engines().at(-1).id, 'startpage');
   await engine.dispose();
+});
+
+// Results by engine host: how many pages, or the addresses themselves.
+const answers = (byHost) =>
+  fakeController((url) => {
+    const host = Object.keys(byHost).find((h) => url.includes(h));
+    const found = byHost[host] ?? [];
+    if (!Array.isArray(found)) return found;
+    return { results: found.map((u) => ({ url: u, title: u })) };
+  });
+const numbered = (name, n) =>
+  Array.from({ length: n }, (_, i) => `https://${name}.test/${i}`);
+const asked = (controller) => [
+  ...new Set(
+    controller.calls
+      .map(
+        ([, , url]) =>
+          /(startpage|bing|duckduckgo|brave|google)\.com/.exec(url ?? '')?.[1],
+      )
+      .filter(Boolean),
+  ),
+];
+const urls = ({ sources }) => sources.map((s) => s.url);
+
+test('a thin result is topped up by the next engines, without duplicates', async () => {
+  const controller = answers({
+    'startpage.com': ['https://a.test/x', 'https://b.test/'],
+    'bing.com': [
+      'https://www.a.test/x/',
+      'https://c.test/',
+      'https://b.test/#s',
+    ],
+    'duckduckgo.com': [...numbered('d', 9), 'https://c.test/'],
+    'brave.com': numbered('never', 3),
+  });
+  const engine = new WebEngine(controller, quick);
+  const result = await engine.search({ query: 'rare', maxResults: 10 });
+  assert.deepEqual(urls(result), [
+    'https://a.test/x',
+    'https://b.test/',
+    'https://c.test/',
+    ...numbered('d', 7),
+  ]);
+  assert.deepEqual(asked(controller), ['startpage', 'bing', 'duckduckgo']);
+  await engine.dispose();
+});
+
+test('enough results end the search at that engine', async () => {
+  const controller = answers({
+    'startpage.com': numbered('s', 5),
+    'bing.com': numbered('b', 6),
+  });
+  const engine = new WebEngine(controller, quick);
+  assert.equal((await engine.search({ query: 'x' })).sources.length, 5);
+  assert.deepEqual(asked(controller), ['startpage']);
+  // Asked for fewer than that, a thin result is what was asked for.
+  controller.calls.length = 0;
+  await engine.search({ query: 'x', maxResults: 3 });
+  assert.deepEqual(asked(controller), ['startpage']);
+  await engine.dispose();
+});
+
+test('only the first engines of the order top up, and none that rests', async () => {
+  const controller = answers({
+    'startpage.com': numbered('s', 2),
+    'google.com': numbered('g', 1),
+    'bing.com': numbered('b', 1),
+    'duckduckgo.com': numbered('d', 1),
+  });
+  const engine = new WebEngine(controller, {
+    ...quick,
+    order: () => ['startpage', 'google', 'bing'],
+  });
+  await engine.search({ query: 'x' });
+  assert.deepEqual(asked(controller), ['startpage', 'google', 'bing']);
+  controller.calls.length = 0;
+  engine.rest('google', 60_000);
+  const result = await engine.search({ query: 'x' });
+  assert.deepEqual(asked(controller), ['startpage', 'bing']);
+  assert.equal(result.sources.length, 3);
+  await engine.dispose();
+});
+
+test('a top-up that fails, is blocked or takes long leaves the result as it is', async () => {
+  const thin = numbered('s', 2);
+  const run = async (bing, options) => {
+    const controller = answers({ 'startpage.com': thin, 'bing.com': bing });
+    const engine = new WebEngine(controller, { ...quick, ...options });
+    const result = await engine.search({ query: 'x' });
+    assert.deepEqual(urls(result), thin);
+    assert.equal(result.content, undefined);
+    await engine.dispose();
+    return { engine, controller };
+  };
+  await run({ navigateError: 'x', results: [] });
+  const { engine } = await run({
+    finalUrl: 'https://www.bing.com/captcha',
+    status: 429,
+  });
+  assert.ok(engine.isResting({ id: 'bing' }), 'a block page still counts');
+  // Too little time left to ask another engine.
+  const { controller } = await run(numbered('b', 9), { topUpMs: 0 });
+  assert.deepEqual(asked(controller), ['startpage']);
+});
+
+test('a top-up leaves out links that still hide where they lead', async () => {
+  const link = (n) => `https://www.google.com/goto?url=${n}`;
+  const controller = fakeController((url) =>
+    url.includes('startpage.com')
+      ? { results: HIT }
+      : url === link(1)
+        ? { leads: 'https://real.test/' }
+        : url.includes('google.com/search')
+          ? { results: [1, 2].map((n) => ({ url: link(n), title: `${n}` })) }
+          : {},
+  );
+  const engine = new WebEngine(controller, {
+    ...quick,
+    order: () => ['startpage', 'google'],
+  });
+  assert.deepEqual(urls(await engine.search({ query: 'x' })), [
+    'https://r.test/',
+    'https://real.test/',
+  ]);
+  await engine.dispose();
+});
+
+// Only the named engine has results: redirect links, each leading to `leads`.
+const redirects = (host, links) =>
+  fakeController((url) =>
+    links[url] !== undefined
+      ? { leads: links[url] }
+      : {
+          results: url.includes(`${host}/search`)
+            ? Object.keys(links).map((link, i) => ({
+                url: link,
+                title: `${i}`,
+              }))
+            : [],
+        },
+  );
+const follows = (controller) =>
+  controller.calls.filter(([, action]) => action === 'follow').length;
+
+// As if the engines before it had nothing.
+const only = (controller, id, options) => {
+  const engine = new WebEngine(controller, { ...quick, ...options });
+  engine.engines = () => ENGINES.filter((e) => e.id === id);
+  return engine;
+};
+
+test('results that are redirects come with the address they lead to', async () => {
+  const brave = (n) => `https://search.brave.com/go/v1#${n}`;
+  const controller = redirects('search.brave.com', {
+    [brave(1)]: 'https://a.test/x?y=1',
+    [brave(2)]: 'https://b.test/',
+    [brave(3)]: 'https://a.test/x?y=1',
+    [brave(4)]: 'https://c.test/',
+  });
+  const engine = only(controller, 'brave');
+  const { sources } = await engine.search({ query: 'x' });
+  // The third leads where the first does.
+  assert.deepEqual(sources, [
+    { url: 'https://a.test/x?y=1', title: '0' },
+    { url: 'https://b.test/', title: '1' },
+    { url: 'https://c.test/', title: '3' },
+  ]);
+  assert.equal(engine.refused.size, 0);
+  await engine.dispose();
+});
+
+test('links are opened with a pause between them, shared by all searches', async () => {
+  const link = (n) => `https://www.google.com/goto?url=${n}`;
+  const controller = redirects('google.com', {
+    [link(1)]: 'https://r1.test/',
+    [link(2)]: 'https://r2.test/',
+  });
+  const opened = [];
+  const run = controller.run;
+  controller.run = (args, session) => {
+    if (args.action === 'follow') opened.push([Date.now(), args.url]);
+    return run(args, session);
+  };
+  const engine = only(controller, 'google', { followGapMs: 40 });
+  const found = await Promise.all(
+    ['a', 'b'].map((query) => engine.search({ query })),
+  );
+  for (const { sources } of found)
+    assert.deepEqual(
+      sources.map((s) => s.url),
+      ['https://r1.test/', 'https://r2.test/'],
+    );
+  // Timers may fire a moment early.
+  for (let i = 1; i < opened.length; i++)
+    assert.ok(opened[i][0] - opened[i - 1][0] >= 35, `${opened}`);
+  // Both searches get their first result before either gets its second.
+  assert.deepEqual(
+    opened.map(([, url]) => url),
+    [link(1), link(1), link(2), link(2)],
+  );
+  await engine.dispose();
+});
+
+test('links there is no time for stay redirects', async () => {
+  const link = (n) => `https://www.google.com/goto?url=${n}`;
+  const controller = redirects('google.com', {
+    [link(1)]: 'https://r1.test/',
+    [link(2)]: 'https://r2.test/',
+  });
+  const engine = only(controller, 'google', { followGapMs: 60_000 });
+  const { sources } = await engine.search({ query: 'x' });
+  assert.deepEqual(
+    sources.map((s) => s.url),
+    ['https://r1.test/', link(2)],
+  );
+  assert.equal(engine.refused.size, 0, 'the engine did nothing wrong');
+  await engine.dispose();
+});
+
+test('an engine that answers a link with a check is left alone for a while', async () => {
+  const link = (n) => `https://www.google.com/goto?url=${n}`;
+  for (const check of [null, 'https://www.google.com/sorry/index?q=x']) {
+    const controller = redirects('google.com', {
+      [link(1)]: 'https://r1.test/',
+      [link(2)]: check,
+      [link(3)]: 'https://r3.test/',
+    });
+    const engine = only(controller, 'google');
+    const { sources } = await engine.search({ query: 'x' });
+    assert.deepEqual(
+      sources.map((s) => s.url),
+      ['https://r1.test/', link(2), link(3)],
+    );
+    assert.equal(follows(controller), 2, 'stops at the check');
+    // The next search does not ask again, and still has its results.
+    assert.equal((await engine.search({ query: 'y' })).sources.length, 3);
+    assert.equal(follows(controller), 2);
+    await engine.dispose();
+  }
 });
 
 test('queries that get no page in time say so instead of failing', async () => {
@@ -671,12 +912,39 @@ test('a bot check is a near-empty scripted page, not any refusal', () => {
     botCheck(html(200), { ...tiny, title: "Making sure you're not a bot!" }),
   );
   assert.ok(botCheck(html(200), { ...tiny, chars: 40, refresh: true }));
+  // A search engine's redirect that has not led anywhere yet.
+  const google = { ...html(200), url: 'https://www.google.com/goto?url=x' };
+  assert.ok(botCheck(google, { ...tiny, title: 'Google' }));
   // A plain error page, a real page, an API answer.
   assert.ok(!botCheck(html(403), { ...tiny, scripts: 0 }));
   assert.ok(!botCheck(html(403), { ...tiny, chars: 9000 }));
   assert.ok(!botCheck(html(200), tiny));
   assert.ok(!botCheck({ status: 403, contentType: 'application/json' }, tiny));
   assert.ok(!botCheck(html(403), null));
+});
+
+test('a check that passes at the last moment leaves no warning', async () => {
+  const link = 'https://www.google.com/goto?url=x';
+  const markdown = {
+    title: 'Basil',
+    url: 'https://r.test/',
+    text: 'How to store basil. '.repeat(40),
+  };
+  // Asked twice before the time for the check is up, and again afterwards.
+  const pages = (passes) => () => (n) =>
+    passes && n > 2
+      ? { finalUrl: 'https://r.test/', markdown }
+      : { look: { title: 'Google', chars: 90, scripts: 2 }, markdown };
+  for (const passes of [true, false]) {
+    const engine = new WebEngine(fakeController(pages(passes)), {
+      ...quick,
+      checkMs: 0,
+    });
+    const { url, body } = await engine.fetch({ url: link });
+    assert.equal(url, passes ? 'https://r.test/' : link);
+    assert.equal(/showed a bot check/.test(body.content), !passes);
+    await engine.dispose();
+  }
 });
 
 test('an address that is a download fails at once, and says what to do', async () => {

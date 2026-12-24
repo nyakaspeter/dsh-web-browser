@@ -4,13 +4,15 @@ import {
   ENGINES,
   cleanSnippet,
   destination,
+  isRedirect,
+  pageKey,
   extractExpression,
 } from '../src/search.js';
 
-test('engines run in order: Google, Bing, Brave, Startpage, DuckDuckGo', () => {
+test('engines that give real addresses run before those that give redirects', () => {
   assert.deepEqual(
     ENGINES.map((e) => e.id),
-    ['google', 'bing', 'brave', 'startpage', 'duckduckgo'],
+    ['startpage', 'bing', 'duckduckgo', 'brave', 'google'],
   );
   assert.equal(
     ENGINES.find((e) => e.id === 'bing').url('a b&c'),
@@ -39,7 +41,16 @@ test('unwraps tracking links to their destination', () => {
     ),
     target,
   );
-  // Brave redirects stay as they are: web_fetch follows them in the browser.
+  // Startpage's invisible copies of results lead nowhere: not a result. Its
+  // own pages can be one.
+  const startpage = 'https://www.startpage.com/do/search?q=x';
+  assert.equal(destination('/clev?event=Sp_x9&sc=t', startpage), null);
+  assert.equal(destination(target, startpage), target);
+  assert.equal(
+    destination('https://www.startpage.com/en/privacy-policy', startpage),
+    'https://www.startpage.com/en/privacy-policy',
+  );
+  // Brave redirects stay as they are: the engine follows them in the browser.
   assert.equal(
     destination('/go/v1#token', 'https://search.brave.com/search?q=x'),
     'https://search.brave.com/go/v1#token',
@@ -53,6 +64,16 @@ test('unwraps tracking links to their destination', () => {
     'https://www.google.com/goto?url=CAESx&gsessionid=y',
   );
   assert.equal(destination('javascript:alert(1)', 'https://x.test/'), null);
+});
+
+test('knows the redirects that hide where they lead', () => {
+  assert.ok(isRedirect('https://www.google.com/goto?url=CAESx'));
+  assert.ok(isRedirect('https://search.brave.com/go/v1#token'));
+  // Pages of the same companies are results like any other.
+  assert.ok(!isRedirect('https://www.google.com/maps'));
+  assert.ok(!isRedirect('https://brave.com/go/'));
+  assert.ok(!isRedirect('https://a.test/goto?url=x'));
+  assert.ok(!isRedirect('about:blank'));
 });
 
 test('snippets lose whitespace and a trailing read-more label', () => {
@@ -100,4 +121,20 @@ test('extraction reads results from a result page', () => {
     ],
     loading: false,
   });
+});
+
+test('the same page has one key, however an engine writes its address', () => {
+  const key = pageKey('https://sqlite.org/wal.html');
+  for (const same of [
+    'https://www.sqlite.org/wal.html',
+    'http://sqlite.org/wal.html/',
+    'https://sqlite.org/wal.html#:~:text=WAL',
+  ])
+    assert.equal(pageKey(same), key, same);
+  for (const other of [
+    'https://sqlite.org/wal.html?v=2',
+    'https://sqlite.org/',
+    'https://sqlite.org/wal.html#/checkpoints',
+  ])
+    assert.notEqual(pageKey(other), key, other);
 });

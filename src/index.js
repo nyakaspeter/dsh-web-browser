@@ -5,6 +5,7 @@ import { SidebarController } from './controller.js';
 import { formatFind, formatLogs, formatRead } from './format.js';
 import { browserHelp, helpSections } from './help.js';
 import { admitScreenshot, renderBrowserOutput } from './image-output.js';
+import { Config } from './config.js';
 import { sweepAllPartials } from './transfer.js';
 import { migrateStateDirectory } from './desktop.js';
 import { WebEngine } from './engine.js';
@@ -38,12 +39,13 @@ export const PROVIDER_ID = 'web-browser';
 const PROVIDER_INFO = {
   title: 'Web browser (dsh-web-browser)',
   description: {
-    en: 'Free, no API key. Runs in a real browser, so pages that need JavaScript or block plain downloads work. Searches Google, then Bing, Brave, Startpage and DuckDuckGo.',
+    en: 'Free, no API key. Runs in a real browser, so pages that need JavaScript or block plain downloads work. Searches Startpage, Bing, DuckDuckGo, Brave and Google, in the order set on the page of this plugin.',
   },
   available: () => true,
 };
 
-export function apply(ctx) {
+export { Config };
+export function apply(ctx, config) {
   void migrateStateDirectory().then(() =>
     // Downloads cut off by a quit or crash leave hidden partial files.
     sweepAllPartials().catch(() => {}),
@@ -54,7 +56,9 @@ export function apply(ctx) {
   // DSH's web tools: registered only on builds that have the provider seam.
   ctx.inject?.(['web'], (inner) => {
     web = inner.web;
-    const engine = new WebEngine(controller);
+    const engine = new WebEngine(controller, {
+      order: () => config?.engines?.get(),
+    });
     inner.effect(() => () => void engine.dispose());
     // Unregistered with this plugin, whichever context DSH ties them to.
     inner.effect(() =>
