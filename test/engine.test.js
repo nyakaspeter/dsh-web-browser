@@ -363,7 +363,7 @@ test('links are opened with a pause between them, shared by all searches', async
     if (args.action === 'follow') opened.push([Date.now(), args.url]);
     return run(args, session);
   };
-  const engine = only(controller, 'google', { followGapMs: 40 });
+  const engine = only(controller, 'google', { followGapMs: 200 });
   const found = await Promise.all(
     ['a', 'b'].map((query) => engine.search({ query })),
   );
@@ -372,9 +372,9 @@ test('links are opened with a pause between them, shared by all searches', async
       sources.map((s) => s.url),
       ['https://r1.test/', 'https://r2.test/'],
     );
-  // Timers may fire a moment early.
+  // Timers are off by some milliseconds, on Windows by up to 16.
   for (let i = 1; i < opened.length; i++)
-    assert.ok(opened[i][0] - opened[i - 1][0] >= 35, `${opened}`);
+    assert.ok(opened[i][0] - opened[i - 1][0] >= 150, `${opened}`);
   // Both searches get their first result before either gets its second.
   assert.deepEqual(
     opened.map(([, url]) => url),
