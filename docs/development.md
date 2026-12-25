@@ -77,7 +77,7 @@ Check manually that background opens leave the sidebar unchanged, reveal preserv
 
 ## Packaging
 
-`npm pack --dry-run` should include source, the icon, the automatic-restart helper, README, license, package metadata, and the Cordis patch. Tests, development fixtures, CI, and development docs remain in GitHub but are excluded from the installed archive.
+`npm pack --dry-run` should include source, the icon, `locale/en.json` (the name DSH shows for the plugin), the automatic-restart helper, README, license, package metadata, and the Cordis patch. Tests, development fixtures, CI, and development docs remain in GitHub but are excluded from the installed archive.
 
 After installing a new archive, fully quit/reopen DSH to reload host and client code. Test output from a previous installed version does not validate changed source.
 

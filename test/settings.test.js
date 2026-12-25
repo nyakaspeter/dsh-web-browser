@@ -41,6 +41,13 @@ test('searches use the order as it is now, with resting engines last', () => {
   assert.deepEqual([ids()[0], ids().at(-1)], ['startpage', 'brave']);
 });
 
+test('the package ships the name DSH shows for it', () => {
+  assert.ok(manifest.files.includes('locale'));
+  assert.equal(manifest.exports['./locale/*.json'], './locale/*.json');
+  const { meta } = JSON.parse(readFileSync(file('locale/en.json'), 'utf8'));
+  assert.equal(meta.title, 'Web browser');
+});
+
 test('the package ships an icon DSH accepts', () => {
   const icon = manifest.icon.replace('./', '');
   assert.ok(manifest.files.includes(icon));
