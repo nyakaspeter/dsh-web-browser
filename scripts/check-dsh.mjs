@@ -192,6 +192,10 @@ const checks = [
     ['forms', 'unset(field) {'],
   ].map(([key, s]) => [`settings page: ${s}`, () => has(key, s)]),
   ['plugin icon: read from the package', () => has('boot', 'function iconOf(')],
+  [
+    'plugin name: read from locale/en.json',
+    () => has('boot', '`${specifier}/locale/en.json`'),
+  ],
   // Screenshot delivery fails quietly (SCREENSHOT_UNAVAILABLE) without these.
   ...[
     ['sessions', 'requestHeader() {'],
