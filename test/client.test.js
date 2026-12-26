@@ -6,6 +6,36 @@ const source = readFileSync(
   new URL('../src/client.js', import.meta.url),
   'utf8',
 );
+// DSH's list of chats: which exist, and which are archived.
+function chatList() {
+  const removed = new Set(),
+    archive = new Set();
+  const host = {
+    rows: [{ sessionId: 'A' }, { sessionId: 'B' }],
+    archived: [],
+    ok: true,
+    archive(...ids) {
+      host.archived = ids;
+      archive.forEach((fn) => fn());
+    },
+    remove: (id) => removed.forEach((fn) => fn(id)),
+  };
+  const on = (set, fn) => (set.add(fn), () => set.delete(fn));
+  const session = {
+    list: async () => ({ ok: host.ok, value: { items: host.rows } }),
+  };
+  host.services = {
+    remote: { session, $on: (event, fn) => on(removed, fn) },
+    'remote.session': session,
+    workspaces: {
+      list: {
+        getSnapshot: () => ({ archivedSessionIds: host.archived }),
+        subscribe: (fn) => on(archive, fn),
+      },
+    },
+  };
+  return host;
+}
 function setup(broken = false, { active, protocolVersion = 1 } = {}) {
   const nativeViews = new Map();
   const rows = new Map([
@@ -13,8 +43,21 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
     ['B', []],
   ]);
   const calls = [],
-    cleanups = [];
+    cleanups = [],
+    watchers = new Set(),
+    activities = [],
+    components = {},
+    saved = {},
+    host = chatList();
+  const rowsChanged = () => watchers.forEach((fn) => fn());
   const sidebar = {
+    openTabs: {
+      getSnapshot: () =>
+        [...rows].flatMap(([sessionId, tabs]) =>
+          tabs.map(({ id, kind }) => ({ sessionId, tabId: id, kind })),
+        ),
+      subscribe: (fn) => (watchers.add(fn), () => watchers.delete(fn)),
+    },
     mounted: { getSnapshot: () => 'B' },
     active: () => active,
     isExpanded: () => true,
@@ -40,6 +83,7 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
         nativeViews.set(s + id, view);
       }
       calls.push(['open', s]);
+      rowsChanged();
     },
     closeIn(s, t) {
       rows.set(
@@ -47,6 +91,7 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
         rows.get(s).filter((x) => x.id !== t),
       );
       calls.push(['close', s, t]);
+      rowsChanged();
     },
   };
   class Element extends EventTarget {
@@ -104,24 +149,57 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
     __ModuleLoader__: {
       load: (d) =>
         d
-          .factory(() => ({}))
+          .factory(() => ({
+            createElement: (type, props, ...children) => ({
+              type,
+              props,
+              children,
+            }),
+            useSyncExternalStore: (subscribe, read) => read(),
+          }))
           .apply({
             sidebarRight: sidebar,
             sidebarRightTabs: { register: () => () => {} },
-            slots: { inject: () => () => {}, register: () => () => {} },
+            slots,
             effect: (fn) => cleanups.push(fn()),
+            // Runs a callback once every service it names exists, as DSH does.
+            inject(names, fn) {
+              const services = {
+                slots,
+                ...host.services,
+                sessionPanelActivities: {
+                  register: (activity) => (
+                    activities.push(activity),
+                    () => activities.splice(activities.indexOf(activity), 1)
+                  ),
+                },
+              };
+              if (names.every((name) => services[name]))
+                fn({ ...services, effect: (run) => cleanups.push(run()) });
+            },
           }),
     },
   };
+  const slots = {
+    inject: (name, register) => register() ?? (() => {}),
+    register: (options, component) => {
+      components[options.name] = { options, component };
+      return () => {};
+    },
+  };
+  const document = Object.assign(new EventTarget(), {
+    querySelectorAll: () => [...nativeViews.values()],
+    createElement: () => new Element(),
+    body: new Element(),
+  });
+  const localStorage = {
+    getItem: (key) => saved[key] ?? null,
+    setItem() {},
+  };
   vm.runInNewContext(source, {
     window,
-    document: {
-      addEventListener() {},
-      removeEventListener() {},
-      querySelectorAll: () => [...nativeViews.values()],
-      createElement: () => new Element(),
-      body: new Element(),
-    },
+    localStorage,
+    document,
     URL,
     setTimeout,
     clearTimeout,
@@ -139,6 +217,12 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
     openers,
     calls,
     rows,
+    activities,
+    components,
+    document,
+    host,
+    saved,
+    nativeViews,
     dispose: async () => {
       for (const c of cleanups.reverse()) await c?.();
     },
@@ -158,7 +242,7 @@ test('background session owns page lifetime independently of selected chat', asy
     assert.equal(api.status().visibleSession, 'B');
     assert.deepEqual(
       calls.map((c) => c[0]),
-      ['open', 'focus', 'release', 'close'],
+      ['open', 'focus', 'expanded', 'release', 'close'],
     );
   } finally {
     await dispose();
@@ -256,12 +340,12 @@ test('invisible tabs never open sidebar; focus presents the same guest with a st
     assert.equal(api.list('B')[0].background, false);
     assert.deepEqual(
       calls.map((c) => c[0]),
-      ['open', 'focus'],
+      ['open', 'focus', 'expanded'],
     );
     await api.close('B', tab.tabId);
     assert.deepEqual(
       calls.map((c) => c[0]),
-      ['open', 'focus', 'release', 'close'],
+      ['open', 'focus', 'expanded', 'release', 'close'],
     );
   } finally {
     await dispose();
@@ -293,6 +377,198 @@ test('hide preserves the running guest and can reveal it again', async () => {
     api.focus('A', tab.tabId);
     assert.equal(api.lease('A', tab.tabId), lease);
     assert.equal(api.list('A')[0].background, false);
+  } finally {
+    await dispose();
+  }
+});
+
+// The rows DSH draws, without the callbacks.
+const rowsOf = (list) =>
+  plain(list.getSnapshot()).map(({ id, text, details }) => [
+    id,
+    text,
+    details.statusText,
+  ]);
+test('the Session panel lists background and sidebar tabs of its own chat', async () => {
+  const { api, activities, rows, calls, dispose } = setup();
+  try {
+    const [activity] = activities;
+    assert.equal(activity.title(), 'Browser tabs');
+    assert.equal(activity.showOnIsland, false);
+    const list = activity.observe('B');
+    let updates = 0;
+    const stop = list.subscribe(() => updates++);
+    assert.deepEqual(rowsOf(list), []);
+
+    const quiet = await api.open('B', 'https://example.org/a');
+    await api.open('A', 'https://example.com');
+    await api.open('web-engine:1', 'https://example.net');
+    assert.ok(updates > 0);
+    assert.deepEqual(rowsOf(list), [[quiet.tabId, 'test', 'Background']]);
+    const [row] = list.getSnapshot();
+    assert.equal(row.status, 'waiting');
+    assert.equal(row.time, null);
+    assert.deepEqual(plain(row.details), {
+      statusText: 'Background',
+      description: ['https://example.org/a'],
+    });
+    assert.equal(list.getSnapshot(), list.getSnapshot());
+
+    // Pressing the row shows the page; the sidebar opens if it was collapsed.
+    calls.length = 0;
+    row.action.onClick();
+    assert.deepEqual(
+      calls.map((c) => c[0]),
+      ['open', 'focus', 'expanded'],
+    );
+    assert.deepEqual(rowsOf(list), [[quiet.tabId, 'test', 'In sidebar']]);
+    assert.equal(list.getSnapshot()[0].action, row.action);
+
+    // A tab of DSH's own, and one of another kind that is not a browser.
+    rows.get('B').push({ id: 'files', kind: 'files' });
+    const native = await api.open('B', 'https://example.org/b', false);
+    assert.equal(native.native, true);
+    assert.deepEqual(
+      rowsOf(list).map(([id, , place]) => [id, place]),
+      [
+        [quiet.tabId, 'In sidebar'],
+        [native.tabId, 'In sidebar'],
+      ],
+    );
+
+    api.hide('B', quiet.tabId);
+    assert.equal(rowsOf(list)[0][2], 'Background');
+    stop();
+    updates = 0;
+    await api.close('B', quiet.tabId);
+    assert.equal(updates, 0);
+    // Read again without a subscriber, then with one: never a stale list.
+    list.subscribe(() => {})();
+    assert.deepEqual(
+      rowsOf(list).map(([id]) => id),
+      [native.tabId],
+    );
+  } finally {
+    await dispose();
+  }
+  assert.equal(activities.length, 0);
+});
+test('a row follows its page title and never shows the lease address', async () => {
+  const { api, activities, document, nativeViews, dispose } = setup();
+  try {
+    const list = activities[0].observe('B');
+    list.subscribe(() => {});
+    const { tabId } = await api.open('B', 'https://example.org', false);
+    const view = nativeViews.get(`B${tabId}`);
+    view.url = 'about:blank#lease';
+    document.dispatchEvent(new Event('did-navigate'));
+    assert.deepEqual(rowsOf(list), [[tabId, 'Browser', 'In sidebar']]);
+    view.url = 'https://news.example.org/today';
+    view.getTitle = () => '';
+    document.dispatchEvent(new Event('did-navigate'));
+    assert.equal(rowsOf(list)[0][1], 'news.example.org');
+    view.getTitle = () => 'Today';
+    document.dispatchEvent(new Event('page-title-updated'));
+    assert.equal(rowsOf(list)[0][1], 'Today');
+    // A webview that is not ready throws; DSH's panel must not break on it.
+    view.getURL = () => {
+      throw new Error('The WebView must be attached to the DOM');
+    };
+    document.dispatchEvent(new Event('dom-ready'));
+    assert.equal(rowsOf(list)[0][1], 'Browser');
+  } finally {
+    await dispose();
+  }
+});
+test('a row shows the icon its page hands over, once per site', async () => {
+  const { api, activities, nativeViews, document, dispose } = setup();
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    const list = activities[0].observe('B');
+    list.subscribe(() => {});
+    const { tabId } = await api.open('B', 'https://example.org', false);
+    const view = nativeViews.get(`B${tabId}`);
+    let answer = 'data:image/png;base64,AAAA',
+      asked = 0;
+    view.executeJavaScript = async (code) => {
+      new vm.Script(code); // It must survive being sent as text.
+      asked++;
+      return answer;
+    };
+    const go = async (url) => {
+      view.url = url;
+      document.dispatchEvent(new Event('did-navigate'));
+      list.getSnapshot();
+      await settle();
+      return list.getSnapshot()[0].icon;
+    };
+    assert.equal(await go('https://one.example/a'), answer);
+    assert.equal(await go('https://one.example/b'), answer);
+    assert.equal(asked, 1);
+    // Pages can answer with anything: only a small PNG is ever shown.
+    for (const [i, bad] of [
+      null,
+      'https://evil.example/x.png',
+      'data:image/svg+xml;base64,AAAA',
+      'data:image/png;base64,AAAA" onerror="x',
+      `data:image/png;base64,${'A'.repeat(30_000)}`,
+      { toString: () => 'data:image/png;base64,AAAA' },
+    ].entries()) {
+      answer = bad;
+      assert.equal(await go(`https://bad${i}.example/`), undefined);
+    }
+  } finally {
+    await dispose();
+  }
+});
+test('a tab DSH has not restored yet keeps its saved name', () => {
+  const { activities, rows, saved } = setup();
+  rows.get('B').push({ id: 'tab7', kind: 'browser' });
+  const read = () => rowsOf(activities[0].observe('B'));
+  assert.deepEqual(read(), [['tab7', 'Browser', 'In sidebar']]);
+  const page = { kind: 'http', url: 'https://example.org/a', title: 'Saved' };
+  const save = (entries) =>
+    (saved['dsh.sidebar-browser.v1.B'] = JSON.stringify({
+      byTab: { tab7: { entries, index: 0 } },
+    }));
+  save([page]);
+  assert.deepEqual(read(), [['tab7', 'Saved', 'In sidebar']]);
+  save([{ ...page, title: undefined }]);
+  assert.deepEqual(read(), [['tab7', 'example.org', 'In sidebar']]);
+  save([]);
+  assert.deepEqual(read(), [['tab7', 'Browser', 'In sidebar']]);
+});
+test('the close button of a row ends a background page and a DSH tab', async () => {
+  const { api, activities, components, calls, dispose } = setup();
+  try {
+    const { options, component } =
+      components['conversation.session.panel.activity.item.actions'];
+    assert.equal(options.key, activities[0].id);
+    const list = activities[0].observe('B');
+    list.subscribe(() => {});
+    const quiet = await api.open('B', 'https://example.org'),
+      native = await api.open('B', 'https://example.org', false);
+    const press = async (itemId) => {
+      const button = component({ ...options.inject('B'), itemId });
+      assert.equal(button.props['aria-label'].startsWith('Close '), true);
+      // The mark that draws the row fainter.
+      assert.equal(
+        button.props['data-web-browser-background'],
+        itemId === quiet.tabId || undefined,
+      );
+      button.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    calls.length = 0;
+    await press(quiet.tabId);
+    assert.deepEqual(
+      calls.map((c) => c[0]),
+      ['release'],
+    );
+    await press(native.tabId);
+    assert.deepEqual(calls.at(-1), ['close', 'B', native.tabId]);
+    assert.deepEqual(rowsOf(list), []);
+    assert.equal(component({ ...options.inject('B'), itemId: 'gone' }), null);
   } finally {
     await dispose();
   }
@@ -413,6 +689,90 @@ test('search and fetch pages ignore popups', async () => {
     assert.ok(api.lease('web-engine:1', page.tabId));
     assert.equal(openers.size, 0, 'nothing listens for their popups');
     assert.deepEqual(plain(await api.opened('web-engine:1', page.tabId)), []);
+  } finally {
+    await dispose();
+  }
+});
+
+const openPages = async (api, chats) => {
+  for (const chat of chats) await api.open(chat, 'https://example.org');
+};
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+test('archiving a chat closes its pages, unless it is undone', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { api, calls, host, dispose } = setup();
+  try {
+    host.rows.push(
+      { sessionId: 'sub', origin: 'subagent', parentSessionId: 'A' },
+      { sessionId: 'fork', origin: 'fork', parentSessionId: 'A' },
+    );
+    await openPages(api, ['A', 'B', 'sub', 'fork', 'web-engine:1']);
+    const shown = await api.open('A', 'https://example.org', false);
+    const open = () =>
+      ['A', 'B', 'sub', 'fork', 'web-engine:1'].map((s) => api.list(s).length);
+    host.archive('A');
+    t.mock.timers.tick(9000);
+    host.archive();
+    t.mock.timers.tick(60_000);
+    await settle();
+    assert.deepEqual(open(), [2, 1, 1, 1, 1], 'undone in time');
+    host.archive('A');
+    t.mock.timers.tick(10_000);
+    await settle();
+    assert.deepEqual(open(), [0, 1, 0, 1, 1]);
+    assert.ok(
+      calls.some(([what, , id]) => what === 'close' && id === shown.tabId),
+      'its sidebar tab goes too',
+    );
+  } finally {
+    await dispose();
+  }
+});
+test('pages close with a deleted chat, not with one DSH only unloaded', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { api, host, dispose } = setup();
+  const remove = async (id) => {
+    host.remove(id);
+    t.mock.timers.tick(10_000);
+    await settle();
+  };
+  try {
+    await openPages(api, ['A', 'B']);
+    await remove('A');
+    assert.equal(api.list('A').length, 1, 'still in the list of chats');
+    host.rows = [{ sessionId: 'B' }];
+    host.ok = false;
+    await remove('A');
+    assert.equal(api.list('A').length, 1, 'the list could not be read');
+    host.ok = true;
+    await remove('A');
+    assert.equal(api.list('A').length, 0);
+    host.rows = [];
+    await remove('A');
+    assert.equal(api.list('B').length, 1, 'DSH never reported it as removed');
+  } finally {
+    await dispose();
+  }
+});
+
+test("an archived chat keeps the user's own tabs, a deleted one keeps none", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { api, host, rows, dispose } = setup();
+  try {
+    const agents = await api.open('B', 'https://example.org', false);
+    assert.equal(agents.native, true, "an agent's page in DSH's own tab");
+    rows.get('B').push({ id: 'mine', kind: 'browser' });
+    rows.get('B').push({ id: 'files', kind: 'files' });
+    const left = () => rows.get('B').map((tab) => tab.id);
+    host.archive('B');
+    t.mock.timers.tick(10_000);
+    await settle();
+    assert.deepEqual(left(), ['mine', 'files']);
+    host.rows = [];
+    host.remove('B');
+    t.mock.timers.tick(10_000);
+    await settle();
+    assert.deepEqual(left(), ['files']);
   } finally {
     await dispose();
   }

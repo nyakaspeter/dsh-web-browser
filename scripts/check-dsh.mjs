@@ -57,6 +57,10 @@ const files = {
   webTools: pkg('dsh-tool-web', 'lib/index.js'),
   webSettings: pkg('dsh-client-ui-settings-web-search', 'lib/client.js'),
   primitives: pkg('dsh-client-ui-primitives', 'lib/client.js'),
+  panel: pkg('dsh-client-ui-session-panel', 'lib/client.js'),
+  workspaces: pkg('dsh-api-workspace-controller', 'lib/client.js'),
+  chats: pkg('dsh-api-session-controller', 'lib/client.js'),
+  chatHost: pkg('dsh-api-session-controller', 'lib/index.js'),
   forms: pkg('dsh-client-ui-settings', 'lib/client.js'),
   plugins: pkg('dsh-client-ui-plugin-manager', 'lib/client.js'),
   prompt: pkg('dsh-system-prompt', 'lib/index.js'),
@@ -111,6 +115,7 @@ const checks = [
     'setAttribute("name", reservation.lease)',
     '"about:blank#" + reservation.lease',
     'protocolVersion === 1',
+    'persist: "dsh.sidebar-browser.v1"',
   ].map((s) => [`native browser: ${s}`, () => has('browser', s)]),
   ...[
     'protocolVersion: 1',
@@ -170,10 +175,33 @@ const checks = [
     'IconRefreshOutlineRegular',
     'IconLinkOutlineRegular',
     'IconRightUpOutlineRegular',
+    'IconGlobeOutlineRegular',
+    'IconCloseOutlineRegular',
   ].map((s) => [
-    `toolbar icon: ${s}`,
+    `toolbar and tab list icon: ${s}`,
     () => has('primitives', `exports.${s} =`),
   ]),
+  // The "Browser tabs" section goes missing quietly without these.
+  ...[
+    'provide("sessionPanelActivities"',
+    'activity.showOnIsland!==false',
+    'renderSlot("conversation.session.panel.activity.item.status",{itemId:item.id',
+    'renderSlot("conversation.session.panel.activity.item.actions",{itemId:item.id',
+    '{entryKey:activityId',
+    'action.onClick()',
+    // The fainter look of background tabs.
+    '"data-activity-text":""',
+    '"data-activity-status-slot":""',
+    '"data-activity-row":item.id',
+  ].map((s) => [`tab list: ${s}`, () => has('panel', s)]),
+  // Pages outlive an archived or deleted chat without these.
+  ...[
+    ['workspaces', '`workspaces`)'],
+    ['workspaces', 'archivedSessionIds:this.archivedSessionIds'],
+    ['chats', 'ctx.remote.$on(`api-session/removed`,'],
+    ['chats', 'this.remote.session.list({})'],
+    ['chatHost', 'parentSessionId: header.parentSession'],
+  ].map(([key, s]) => [`archived chats: ${s}`, () => has(key, s)]),
   [
     'plugin page: the update tag slot and the subject it reads',
     () =>

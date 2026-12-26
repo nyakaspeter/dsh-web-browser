@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PageLogs } from '../src/logs.js';
+import { readFileSync } from 'node:fs';
+import { ICON_FRAGMENT, PageLogs } from '../src/logs.js';
 
 function fakeCdp(bodies = {}) {
   const listeners = new Map(),
@@ -165,4 +166,39 @@ test('request details fetch bodies from the right session', async () => {
   assert.equal((await logs.detail(2)).body, '(binary, 3 bytes)');
   assert.match((await logs.detail(3)).body, /unavailable/);
   await assert.rejects(logs.detail(99), /no longer recorded/);
+});
+
+test("the plugin's own request for a page icon is not recorded", () => {
+  const cdp = fakeCdp();
+  const logs = new PageLogs(cdp);
+  logs.listen();
+  const missing = (id, extra) => {
+    request(cdp, id, 'https://x/favicon.ico', extra);
+    cdp.emit('Network.responseReceived', {
+      requestId: id,
+      response: { status: 404 },
+    });
+    cdp.emit('Log.entryAdded', {
+      entry: { level: 'error', text: 'Failed to load', networkRequestId: id },
+    });
+  };
+  missing('own', {
+    request: {
+      url: 'https://x/favicon.ico',
+      urlFragment: `#${ICON_FRAGMENT}`,
+      method: 'GET',
+    },
+  });
+  assert.equal(logs.requests.length, 0);
+  assert.equal(logs.console.length, 0);
+  missing('page');
+  assert.equal(logs.requests.length, 1);
+  assert.equal(logs.console.length, 1);
+});
+test('the client marks icon requests the way the logs expect', () => {
+  const client = readFileSync(
+    new URL('../src/client.js', import.meta.url),
+    'utf8',
+  );
+  assert.ok(client.includes(`ICON_FRAGMENT = '${ICON_FRAGMENT}'`));
 });
