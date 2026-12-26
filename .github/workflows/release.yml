@@ -9,21 +9,12 @@ concurrency:
   group: release
   queue: max
 jobs:
-  windows:
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm test
+  # On Windows because development happens on a Mac, so both get tested.
   release:
-    needs: windows
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +27,7 @@ jobs:
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/release.sh pick
+        run: bash scripts/release.sh pick
       - if: steps.pick.outputs.version
         run: npm ci
       - if: steps.pick.outputs.version
@@ -50,4 +41,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUMPED: ${{ steps.pick.outputs.bumped }}
-        run: scripts/release.sh publish
+        run: bash scripts/release.sh publish

@@ -1,6 +1,6 @@
 {
   "name": "dsh-web-browser",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "description": "Real-browser web search, page fetching and browser control for DeepSeek Harness, with no API keys",
   "icon": "./icon.svg",
   "repository": {
