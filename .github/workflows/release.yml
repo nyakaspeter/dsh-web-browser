@@ -4,7 +4,7 @@ on:
     branches: [main]
 permissions:
   contents: write
-# One at a time and in order, so that every push gets its own version.
+# One at a time and in order: each run counts on from the version before it.
 concurrency:
   group: release
   queue: max
@@ -32,7 +32,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Pick the version
+      - name: Calculate the version
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}

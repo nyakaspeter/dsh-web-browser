@@ -63,10 +63,17 @@ The integration uses some undocumented session-specific sidebar APIs and webview
 
 Every push to `main` becomes a release: `.github/workflows/release.yml` runs the tests on Windows and Linux, tags the version `vX.Y.Z`, and attaches the packed `.tgz` to a GitHub release that lists the commit titles since the previous one. Nobody pushes tags by hand. Installed plugins learn about a release through the daily update check.
 
-- To choose the number, run `npm version minor --no-git-tag-version` (or `patch`, `major`) before committing. It updates `package.json`, the lockfile and the client `BUILD` literal, and the push is released under that version.
-- A push that leaves the version alone gets the next patch number. The workflow commits that bump to `main` (a commit titled with just the number), so run `git pull --rebase` before the next push. The bump has to be on `main` because DSH installs the plugin from there.
+The version is never set by hand. The workflow calculates it from the [conventional commit](https://www.conventionalcommits.org) titles since the last release, taking the largest step any of them asks for:
 
-Several commits in one push share one release. A push whose tests fail gets none; its changes go out with the next one. Re-running a failed run is safe. The steps are in `scripts/release.sh`.
+| Commit title                                            | Step                         | Example                        |
+| ------------------------------------------------------- | ---------------------------- | ------------------------------ |
+| `feat: …`                                               | minor                        | 0.16.2 → 0.17.0                |
+| `fix: …`, `docs: …`, `chore: …` and anything else       | patch                        | 0.16.2 → 0.16.3                |
+| `feat!: …`, or a `BREAKING CHANGE:` line in the message | major, or minor before 1.0.0 | 1.4.0 → 2.0.0, 0.16.2 → 0.17.0 |
+
+It commits the new number to `main` as `chore(release): X.Y.Z` (`package.json`, the lockfile and the client `BUILD` literal), because DSH installs the plugin from there. Run `git pull --rebase` before the next push. Only the step to 1.0.0 is made by hand, with `npm version major --no-git-tag-version` in the pushed commit.
+
+Several commits in one push share one release, and so may pushes made within a minute or two of each other. A push whose tests fail gets none; its changes go out with the next one. Re-running a failed run is safe. The steps are in `scripts/release.sh`.
 
 ## Live tests
 
