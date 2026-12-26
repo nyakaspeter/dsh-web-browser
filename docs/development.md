@@ -18,7 +18,7 @@
 - `src/autostart.js`, `src/desktop.js`, `src/restart.js`, `scripts/auto-restart.mjs`: normal-launch debugging setup; `restart.js` holds the testable restart flow.
 - `src/compatibility.js`, `src/help.js`: build checks and sectioned agent guidance.
 
-Client code runs in DSH's module loader as a single file; there is no build step. Keep the client `BUILD` literal synchronized with `package.json`; the compatibility test checks this.
+Client code runs in DSH's module loader as a single file; there is no build step. The client `BUILD` literal has to match `package.json`; `npm version` updates both and the compatibility test checks it.
 
 ## Context budget
 
@@ -61,7 +61,12 @@ The integration uses some undocumented session-specific sidebar APIs and webview
 
 ## Releasing
 
-Bump `version` in `package.json` and the client `BUILD` literal, commit, then push a `vX.Y.Z` tag. The release workflow tests, checks that the tag matches the version, and attaches the packed `.tgz` to a GitHub release. Installed plugins learn about it through the daily update check.
+Every push to `main` becomes a release: `.github/workflows/release.yml` runs the tests on Windows and Linux, tags the version `vX.Y.Z`, and attaches the packed `.tgz` to a GitHub release that lists the commit titles since the previous one. Nobody pushes tags by hand. Installed plugins learn about a release through the daily update check.
+
+- To choose the number, run `npm version minor --no-git-tag-version` (or `patch`, `major`) before committing. It updates `package.json`, the lockfile and the client `BUILD` literal, and the push is released under that version.
+- A push that leaves the version alone gets the next patch number. The workflow commits that bump to `main` (a commit titled with just the number), so run `git pull --rebase` before the next push. The bump has to be on `main` because DSH installs the plugin from there.
+
+Several commits in one push share one release. A push whose tests fail gets none; its changes go out with the next one. Re-running a failed run is safe. The steps are in `scripts/release.sh`.
 
 ## Live tests
 
@@ -93,4 +98,4 @@ After installing a new archive, fully quit/reopen DSH to reload host and client 
 
 Requires Node.js 22 or newer. Run `npm ci`, `npm test`, and `npm pack`, then install the generated `.tgz` through DSH’s Add plugin dialog. Fully quit/reopen after upgrading. Run `npm run doctor` to check the connection and host/client build match.
 
-Startup discovers the parent DSH process and bundled Node runtime. DSH is relaunched with `--remote-debugging-port=0`; the plugin reads the port from `DevToolsActivePort` in DSH's Electron user-data directory and verifies the browser socket path before use. macOS uses the detected app bundle; Windows uses the detected executable; Linux preserves the original AppImage path when available. There are no custom launcher or environment settings. The helper makes at most one normal-restart attempt per manual app launch, with an atomic claim to prevent duplicates and a launch marker to prevent loops. If DSH is already running again when the original process exits (the user reopened it), the helper does not launch another instance; that launch's own plugin handles its restart. Success is only recorded when a DSH process started with the restart flag is running and its endpoint still verifies after a settle period, because a second launch that hands off to an existing instance can publish a port briefly before exiting. It never force-quits DSH. Linux waits for normal user Quit; Windows requests window close but may also need Quit when DSH remains in the tray. The helper expires after five minutes. Failure diagnostics live in the platform state directory: macOS Application Support, Windows LocalAppData, or Linux XDG state home, under `dsh-web-browser`. Unit tests run on all three OSes in CI; only macOS desktop integration has been locally validated.
+Startup discovers the parent DSH process and bundled Node runtime. DSH is relaunched with `--remote-debugging-port=0`; the plugin reads the port from `DevToolsActivePort` in DSH's Electron user-data directory and verifies the browser socket path before use. macOS uses the detected app bundle; Windows uses the detected executable; Linux preserves the original AppImage path when available. There are no custom launcher or environment settings. The helper makes at most one normal-restart attempt per manual app launch, with an atomic claim to prevent duplicates and a launch marker to prevent loops. If DSH is already running again when the original process exits (the user reopened it), the helper does not launch another instance; that launch's own plugin handles its restart. Success is only recorded when a DSH process started with the restart flag is running and its endpoint still verifies after a settle period, because a second launch that hands off to an existing instance can publish a port briefly before exiting. It never force-quits DSH. Linux waits for normal user Quit; Windows requests window close but may also need Quit when DSH remains in the tray. The helper expires after five minutes. Failure diagnostics live in the platform state directory: macOS Application Support, Windows LocalAppData, or Linux XDG state home, under `dsh-web-browser`. Unit tests run on Windows and Linux before every release and on macOS during development; only macOS desktop integration has been locally validated.

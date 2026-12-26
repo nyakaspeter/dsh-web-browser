@@ -1,12 +1,18 @@
 name: Release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
 permissions:
   contents: write
+# One at a time and in order, so that every push gets its own version.
+concurrency:
+  group: release
+  queue: max
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -14,16 +20,34 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run format:check
       - run: npm test
-      - name: Check tag matches package version
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
-      - run: npm pack
-      - name: Publish release
+  release:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Pick the version
+        id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" dsh-web-browser-*.tgz \
-            --title "$GITHUB_REF_NAME" --generate-notes
+        run: scripts/release.sh pick
+      - if: steps.pick.outputs.version
+        run: npm ci
+      - if: steps.pick.outputs.version
+        run: npm run format:check
+      - if: steps.pick.outputs.version
+        run: npm test
+      - if: steps.pick.outputs.version
+        run: npm pack
+      - name: Publish the release
+        if: steps.pick.outputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMPED: ${{ steps.pick.outputs.bumped }}
+        run: scripts/release.sh publish
