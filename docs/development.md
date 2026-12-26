@@ -30,6 +30,8 @@ A plugin-owned webview keeps a stable DOM parent. Revealing it positions its exi
 
 Native tabs remain owned by DSH. Do not release their leases on plugin unload. Native opening expands the sidebar and may not initialize a guest in an off-screen chat, so background creation uses plugin-owned pages.
 
+`sidebar.actionsFor(session)` is undefined until DSH's window has opened that chat (checked on 0.3.0-rc.5), as with a chat used only from a phone's browser. Only showing a page needs it: background pages must keep working without it, and `open` with `background:false` and `focus` then return `visible:false` with a message instead of failing.
+
 Page setup (`PageContext.init`) and opening a tab do not run under the calling action's abort signal. Setup is shared by every later action on the tab, so a cancel must not leave it half done; an open that stopped half way would leave a tab nobody was told about, so it finishes and the tab is closed again if the caller has gone. In-page scrolling always passes `behavior: 'instant'`: pages with `scroll-behavior: smooth` would otherwise report positions from before the scroll.
 
 Route keyboard input, text insertion (`webview.insertText`) and reload/back/forward through the guest webview methods. Direct CDP key dispatch and history/reload commands affected the main DSH window during integration testing. Do not use native `capturePage`: it caused an Electron crash. Keep screenshot failures bounded and require explicit user-requested retries.

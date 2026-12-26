@@ -383,8 +383,16 @@ window.__ModuleLoader__.load({
       const check = (session) => {
         if (typeof session !== 'string' || !session)
           throw new Error('A calling chat ID is required');
-        if (!engine(session) && !sidebar.actionsFor(session))
-          throw new Error('Calling chat is not loaded in this DSH window');
+      };
+      // DSH has a sidebar for a chat only once its window has opened that chat
+      // since it started. One used only from another device (a phone's browser)
+      // has none: its pages work in the background but cannot be shown.
+      const showable = (session) => !!sidebar.actionsFor(session);
+      const NOT_SHOWN = {
+        background: true,
+        visible: false,
+        message:
+          'The page is running in the background but the user cannot see it: this chat has not been opened in the DSH app window. Continue in the background. If the user needs to see the page, give them its link, or ask them to open this chat in the DSH app and then use focus.',
       };
       const nativeTab = (session, id) =>
         engine(session)
@@ -627,6 +635,11 @@ window.__ModuleLoader__.load({
           check(session);
           const url = validURL(value);
           if (!background) chatOnly(session);
+          if (!background && !showable(session))
+            return {
+              ...(await openOwned(session, url, true, options.deferLoad)),
+              ...NOT_SHOWN,
+            };
           if (!background && sidebar.mounted.getSnapshot() === session)
             return openNative(session, url);
           return openOwned(session, url, background, options.deferLoad);
@@ -681,6 +694,7 @@ window.__ModuleLoader__.load({
             };
           }
           const page = get(session, id);
+          if (!actions) return { tabId: id, ...NOT_SHOWN };
           if (!page.sidebarTabId) {
             const tab = openPresentation(session, page.view.getURL());
             if (!tab)
