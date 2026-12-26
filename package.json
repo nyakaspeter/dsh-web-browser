@@ -1,6 +1,6 @@
 {
   "name": "dsh-web-browser",
-  "version": "0.16.2",
+  "version": "0.16.3",
   "description": "Real-browser web search, page fetching and browser control for DeepSeek Harness, with no API keys",
   "icon": "./icon.svg",
   "repository": {
@@ -17,6 +17,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:dsh": "node scripts/check-dsh.mjs",
+    "bump": "bash scripts/release.sh bump",
     "version": "node scripts/sync-build.mjs"
   },
   "license": "ISC",

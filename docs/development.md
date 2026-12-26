@@ -63,7 +63,7 @@ The integration uses some undocumented session-specific sidebar APIs and webview
 
 Every push to `main` becomes a release: `.github/workflows/release.yml` runs the tests on Windows, tags the version `vX.Y.Z`, and attaches the packed `.tgz` to a GitHub release that lists the commit titles since the previous one. Nobody pushes tags by hand. Installed plugins learn about a release through the daily update check.
 
-The version is never set by hand. The workflow calculates it from the [conventional commit](https://www.conventionalcommits.org) titles since the last release, taking the largest step any of them asks for:
+The version is never set by hand. Run `npm run bump` after committing and before pushing: it calculates the version from the [conventional commit](https://www.conventionalcommits.org) titles since the last release, taking the largest step any of them asks for:
 
 | Commit title                                            | Step                         | Example                        |
 | ------------------------------------------------------- | ---------------------------- | ------------------------------ |
@@ -71,9 +71,9 @@ The version is never set by hand. The workflow calculates it from the [conventio
 | `fix: …`, `docs: …`, `chore: …` and anything else       | patch                        | 0.16.2 → 0.16.3                |
 | `feat!: …`, or a `BREAKING CHANGE:` line in the message | major, or minor before 1.0.0 | 1.4.0 → 2.0.0, 0.16.2 → 0.17.0 |
 
-It commits the new number to `main` as `chore(release): X.Y.Z` (`package.json`, the lockfile and the client `BUILD` literal), because DSH installs the plugin from there. Run `git pull --rebase` before the next push. Only the step to 1.0.0 is made by hand, with `npm version major --no-git-tag-version` in the pushed commit.
+It puts the number (`package.json`, the lockfile and the client `BUILD` literal) into the last commit, so `main`, from which DSH installs the plugin, always carries it. When a push arrives without a new number, the workflow adds one in a `chore(release): X.Y.Z` commit on `main`; run `git pull --rebase` after that. Only the step to 1.0.0 is made by hand, with `npm version major --no-git-tag-version` in the pushed commit instead of `npm run bump`.
 
-Several commits in one push share one release, and so may pushes made within a minute or two of each other. A push whose tests fail gets none; its changes go out with the next one. Re-running a failed run is safe. The steps are in `scripts/release.sh`.
+Several commits in one push share one release. Wait for a release to finish before the next `npm run bump`, which counts from the newest tag. A push whose tests fail gets none; its changes go out with the next one. Re-running a failed run is safe. The steps are in `scripts/release.sh`.
 
 ## Live tests
 

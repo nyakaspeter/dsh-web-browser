@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Used by .github/workflows/release.yml, which runs it on every push to main.
-#   release.sh pick     calculate the version from the commits and bump to it
+# Before a push to main:
+#   release.sh bump     put the version, calculated from the commits, in the last one
+# In .github/workflows/release.yml, which runs on every push to main:
+#   release.sh pick     choose the version to release, bumping if the push did not
 #   release.sh publish  push the bump, if any, and create the tag and release
 set -euo pipefail
 
@@ -25,13 +27,47 @@ level() {
   fi
 }
 
+# The version that the commits since version $1 lead to.
+next() {
+  local major minor patch
+  IFS=. read -r major minor patch <<<"$1"
+  case $(level "$1") in
+    major) echo "$((major + 1)).0.0" ;;
+    minor) echo "$major.$((minor + 1)).0" ;;
+    *) echo "$major.$minor.$((patch + 1))" ;;
+  esac
+}
+
+bump() {
+  local files=(package.json package-lock.json src/client.js) last wanted
+  git fetch -q --tags origin main
+  if [ "$(git rev-list --count HEAD..FETCH_HEAD)" != 0 ]; then
+    echo "main has newer commits: run git pull --rebase first." >&2
+    exit 1
+  elif [ "$(git rev-list --count FETCH_HEAD..HEAD)" = 0 ]; then
+    echo "Nothing to push: commit first." >&2
+    exit 1
+  elif [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
+    echo "Commit the changes in ${files[*]} first." >&2
+    exit 1
+  fi
+  # Counted from the last release, so running it again changes nothing.
+  last=$(git describe --tags --abbrev=0 --match 'v*')
+  wanted=$(next "${last#v}")
+  if [ "$(version)" != "$wanted" ]; then
+    npm version "$wanted" --no-git-tag-version >/dev/null
+    git commit -q --amend --no-edit -- "${files[@]}"
+  fi
+  echo "$last -> v$wanted"
+}
+
 pick() {
-  # A version without a tag was set on purpose, such as 1.0.0: use it as pushed.
+  # A version without a tag came with the push: release exactly that commit.
   if [ -z "$(tagged "$(version)")" ]; then
     output "version=$(version)"
     return
   fi
-  # Otherwise release the tip of main, where the bump can be added.
+  # The push left the version alone: release the tip of main, with a bump commit.
   git fetch -q --tags origin main
   git checkout -q --detach FETCH_HEAD
   local current tag
@@ -42,7 +78,7 @@ pick() {
     return
   fi
   if [ -n "$tag" ] && [ "$tag" != "$(git rev-parse HEAD)" ]; then
-    npm version "$(level "$current")" --no-git-tag-version >/dev/null
+    npm version "$(next "$current")" --no-git-tag-version >/dev/null
     git -c user.name='github-actions[bot]' \
       -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       commit -qam "chore(release): $(version)"
@@ -78,6 +114,6 @@ publish() {
 }
 
 case "${1:-}" in
-  pick | notes | publish) "$1" ;;
-  *) echo "usage: release.sh pick|notes|publish" >&2 && exit 2 ;;
+  bump | pick | notes | publish) "$1" ;;
+  *) echo "usage: release.sh bump|pick|notes|publish" >&2 && exit 2 ;;
 esac
