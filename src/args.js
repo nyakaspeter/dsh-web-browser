@@ -64,6 +64,9 @@ export const PARAMETERS = {
 const REF = /^(?:f\d+:)?r\d+\.\d+$/;
 const POINT = /^\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*$/;
 const MODES = {
+  // Not in help: the answer that calls for it explains it (controller.js).
+  open: ['computer'],
+  focus: ['computer'],
   navigate: ['back', 'forward', 'reload'],
   click: ['left', 'right', 'middle', 'double'],
   type: ['fill', 'insert', 'select', 'check', 'uncheck'],
@@ -109,6 +112,10 @@ export function normalize(input) {
       break;
     case 'open':
       if (!args.url) throw new Error('open requires url');
+      if (mode) args.onComputer = true;
+      break;
+    case 'focus':
+      if (mode) args.onComputer = true;
       break;
     case 'navigate':
       if (mode) args.mode = mode;

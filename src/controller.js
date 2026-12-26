@@ -25,6 +25,9 @@ const TARGET_TTL = 1000,
   MAX_FRAMES = 20,
   FIND_LIMIT = 8;
 const J = JSON.stringify;
+// Instead of showing a page while the user is at another device (device.js).
+const ELSEWHERE =
+  'Not shown: the user wrote from another device, such as a phone, so they would not see it. Give them this page as a Markdown link to tap (find the exact page in a background tab first if this is not it yet). It opens in that device\'s own browser, without the logins, filled-in forms or state of tabs here; for those, they can open this chat in the DSH app on the computer. Only if they explicitly asked to show it on the computer, repeat this call with mode:"computer".';
 // Runs statements with `view` bound to the guest webview that holds this lease.
 const inView = (lease, body) =>
   `(()=>{const view=[...document.querySelectorAll('webview')].find(v=>v.getAttribute('name')===${J(lease)});if(!view)throw new Error('Browser view disappeared; read the page again.');${body}})()`;
@@ -181,6 +184,9 @@ export class SidebarController {
   }
   async execute(args, session, signal, context = {}) {
     signal?.throwIfAborted();
+    const elsewhere = context.remote && !args.onComputer;
+    if (elsewhere && args.action === 'open' && args.background === false)
+      return { opened: false, url: website(args.url), message: ELSEWHERE };
     let base;
     try {
       base = await this.endpoints.get();
@@ -277,6 +283,18 @@ export class SidebarController {
         dialog: held.dialog,
         message: 'Use dialog inspect/accept/dismiss before continuing.',
       };
+    if (elsewhere && args.action === 'focus') {
+      const tab = (await invoke('list')).find((t) => t.tabId === args.tabId);
+      // Without an address there is no link to give: show the tab itself.
+      if (tab?.url)
+        return {
+          tabId: tab.tabId,
+          visible: false,
+          url: tab.url,
+          title: tab.title,
+          message: ELSEWHERE,
+        };
+    }
     if (['close', 'focus', 'hide'].includes(args.action)) {
       const result = await invoke(args.action, args.tabId);
       if (args.action === 'close') {

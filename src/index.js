@@ -3,6 +3,7 @@ import { PARAMETERS, normalize } from './args.js';
 import { ensureDesktopDebugging } from './autostart.js';
 import { SidebarController } from './controller.js';
 import { formatFind, formatLogs, formatRead } from './format.js';
+import { trackDevices } from './device.js';
 import { browserHelp, helpSections } from './help.js';
 import { admitScreenshot, renderBrowserOutput } from './image-output.js';
 import { Config } from './config.js';
@@ -52,6 +53,7 @@ export function apply(ctx, config) {
   );
   const controller = new SidebarController();
   ctx.effect(() => () => controller.dispose());
+  const devices = trackDevices(ctx);
   let web;
   // DSH's web tools: registered only on builds that have the provider seam.
   ctx.inject?.(['web'], (inner) => {
@@ -117,10 +119,9 @@ export function apply(ctx, config) {
             ? (helpSections[args.topic] ??
                 `Unknown topic. Topics: ${Object.keys(helpSections).join(', ')}`)
             : browserHelp;
-        const context =
-          args.action === 'upload' || args.action === 'download'
-            ? { cwd: await workingDirectory(exec) }
-            : {};
+        const context = { remote: devices.isRemote(exec.agent.id) };
+        if (args.action === 'upload' || args.action === 'download')
+          context.cwd = await workingDirectory(exec);
         const result = await controller.run(
           args,
           exec.agent.id,

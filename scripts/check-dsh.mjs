@@ -61,6 +61,8 @@ const files = {
   workspaces: pkg('dsh-api-workspace-controller', 'lib/client.js'),
   chats: pkg('dsh-api-session-controller', 'lib/client.js'),
   chatHost: pkg('dsh-api-session-controller', 'lib/index.js'),
+  connection: pkg('dsh-client-connection', 'lib/index.js'),
+  inbox: pkg('dsh-agent-loop', 'lib/index.js'),
   forms: pkg('dsh-client-ui-settings', 'lib/client.js'),
   plugins: pkg('dsh-client-ui-plugin-manager', 'lib/client.js'),
   prompt: pkg('dsh-system-prompt', 'lib/index.js'),
@@ -203,6 +205,14 @@ const checks = [
     ['chats', 'this.remote.session.list({})'],
     ['chatHost', 'parentSessionId: header.parentSession'],
   ].map(([key, s]) => [`archived chats: ${s}`, () => has(key, s)]),
+  // Without these, pages are shown on the computer to a user who is elsewhere.
+  ...[
+    ['connection', '.waterfall("connection/request", req, res,'],
+    ['inbox', 'emit("agent/inbox/inserted", { message'],
+    ['inbox', 'emit("agent/inbox/claimed", { message'],
+    ['inbox', 'emit("agent/inbox/discarded", { message'],
+    ['chatHost', 'rpcId: request.requestId'],
+  ].map(([key, s]) => [`user's device: ${s}`, () => has(key, s)]),
   [
     'plugin page: the update tag slot and the subject it reads',
     () =>
