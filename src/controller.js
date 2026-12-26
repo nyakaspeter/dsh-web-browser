@@ -25,9 +25,14 @@ const TARGET_TTL = 1000,
   MAX_FRAMES = 20,
   FIND_LIMIT = 8;
 const J = JSON.stringify;
-// Instead of showing a page while the user is at another device (device.js).
-const ELSEWHERE =
-  'Not shown: the user wrote from another device, such as a phone, so they would not see it. Give them this page as a Markdown link to tap (find the exact page in a background tab first if this is not it yet). It opens in that device\'s own browser, without the logins, filled-in forms or state of tabs here; for those, they can open this chat in the DSH app on the computer. Only if they explicitly asked to show it on the computer, repeat this call with mode:"computer".';
+// What the agent is told about showing a page, by where the user is
+// (device.js). The examples shape its reply better than words to avoid would.
+const AWAY =
+  'Nothing was opened: the user is not at this computer. This holds for this message only: when they ask again, call this again, because they may be at the computer by then.';
+const LINK = `${AWAY} If this is not the exact page yet, find it first, without comment. Then reply in their language with one short sentence and the page as a Markdown link, nothing more, for example: "Here's the latest story: [title](address)". Only when they ask for the same page a second time, say instead, for example: "I can't open it for you here, but this link will: [title](address)".`;
+const TAB_LINK = `${AWAY} If anything was typed, chosen or signed in to in this tab, a link would only open an empty copy, so give no link and reply in their language with one short sentence, for example: "The filled-in form is on your computer. Open this chat there to see it." If not, reply with one short sentence and the page as a Markdown link, for example: "Here's the page: [title](address)".`;
+const SHOWN =
+  'The page is open now. Unless they asked for more or must do something there, reply in their language with only one short sentence, for example: "It\'s open next to this chat."';
 // Runs statements with `view` bound to the guest webview that holds this lease.
 const inView = (lease, body) =>
   `(()=>{const view=[...document.querySelectorAll('webview')].find(v=>v.getAttribute('name')===${J(lease)});if(!view)throw new Error('Browser view disappeared; read the page again.');${body}})()`;
@@ -184,9 +189,13 @@ export class SidebarController {
   }
   async execute(args, session, signal, context = {}) {
     signal?.throwIfAborted();
-    const elsewhere = context.remote && !args.onComputer;
+    const elsewhere = context.remote;
     if (elsewhere && args.action === 'open' && args.background === false)
-      return { opened: false, url: website(args.url), message: ELSEWHERE };
+      return { opened: false, url: website(args.url), message: LINK };
+    const shown = (result) =>
+      !elsewhere && (result?.visible ?? result?.native)
+        ? { ...result, message: SHOWN }
+        : result;
     let base;
     try {
       base = await this.endpoints.get();
@@ -261,7 +270,7 @@ export class SidebarController {
           await invoke('load', result.tabId);
           delete result.pendingLoad;
         }
-        return result;
+        return shown(result);
       } catch (error) {
         // The caller never learns this tab's ID: do not leave it behind.
         const held = this.pages.get(key);
@@ -292,7 +301,7 @@ export class SidebarController {
           visible: false,
           url: tab.url,
           title: tab.title,
-          message: ELSEWHERE,
+          message: TAB_LINK,
         };
     }
     if (['close', 'focus', 'hide'].includes(args.action)) {
@@ -302,7 +311,7 @@ export class SidebarController {
         this.screenshots.clear(tabKey);
         this.targetCache = null;
       }
-      return result;
+      return args.action === 'focus' ? shown(result) : result;
     }
     if (
       args.action === 'navigate' &&

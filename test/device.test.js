@@ -88,6 +88,8 @@ test('gives a link instead of showing a page to a user elsewhere', async () => {
           { tabId: 'a', url: 'https://example.com/a', title: 'A' },
           { tabId: 'b' },
         ];
+      if (method === 'open')
+        return { tabId: 'a', native: JSON.parse(params)[2] === false };
       return { tabId: 'a', visible: true };
     },
   });
@@ -110,25 +112,25 @@ test('gives a link instead of showing a page to a user elsewhere', async () => {
   const focused = await run({ action: 'focus', tabId: 'a' });
   assert.equal(focused.visible, false);
   assert.equal(focused.url, 'https://example.com/a');
-  assert.equal(focused.message, opened.message);
+  // A link to a tab loses what was filled in there, which the agent must know.
+  assert.match(focused.message, /empty copy/);
   assert.deepEqual(calls.splice(0), [['list']]);
   // There is no link to give for a tab without an address.
   await run({ action: 'focus', tabId: 'b' });
   assert.deepEqual(calls.splice(0), [['list'], ['focus', 'b']]);
 
-  // Background work goes on, and so does showing a page on the computer, for
-  // a user who is there or who asks for it.
+  // Background work goes on, and a user who is there sees the page.
   const opens = async (...args) => {
-    await run(...args);
-    return calls.splice(0).find(([method]) => method === 'open')?.[2];
+    const { message } = await run(...args);
+    const [, , background] = calls.splice(0).find(([m]) => m === 'open');
+    return [background, /next to this chat/.test(message)];
   };
-  assert.equal(await opens({ ...show, background: undefined }), true);
-  assert.equal(await opens({ ...show, mode: 'computer' }), false);
-  assert.equal(await opens(show, false), false);
-  await run({ action: 'focus', tabId: 'a', mode: 'computer' });
-  await run({ action: 'focus', tabId: 'a' }, false);
-  assert.deepEqual(calls, [
-    ['focus', 'a'],
-    ['focus', 'a'],
+  assert.deepEqual(await opens({ ...show, background: undefined }), [
+    true,
+    false,
   ]);
+  assert.deepEqual(await opens(show, false), [false, true]);
+  const { message } = await run({ action: 'focus', tabId: 'a' }, false);
+  assert.match(message, /next to this chat/);
+  assert.deepEqual(calls, [['focus', 'a']]);
 });

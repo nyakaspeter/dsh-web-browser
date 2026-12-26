@@ -146,5 +146,5 @@ test('registers search, fetch and guidance once DSH provides them', async () => 
   assert.match(section.text(), /If web_fetch fails/);
   // Also sent with every model request.
   for (const text of [GUIDANCE, BROWSER_GUIDANCE])
-    assert.ok(text.length < 1400, `guidance is ${text.length}`);
+    assert.ok(text.length < 1600, `guidance is ${text.length}`);
 });

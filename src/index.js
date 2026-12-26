@@ -22,7 +22,7 @@ const DESCRIPTION =
 const WHEN =
   'When an answer depends on information outside your knowledge or the workspace (current events, what is trending, prices, availability, release notes, docs for a specific version, or a site or URL the user names), look it up instead of answering from memory or guessing, and prefer the original site over third-party summaries of it.';
 const SHOW =
-  'Show a page (browser open with background:false, or focus) when the user asks to see something, when seeing the page is the answer (a map, layout, images, a chart, a product or listing page), or when the user must act there (sign in, solve a CAPTCHA, review a filled form before submitting it); otherwise keep work in the background and answer in chat. Close tabs you opened once you no longer need them.';
+  'Show a page (browser open with background:false, or focus) if the user asks to see something, seeing it is the answer (map, chart, product page), or they must act there (sign in, solve a CAPTCHA, check a filled form before you submit it); otherwise work in the background and answer in chat. Whether a page will open is unknown until the result shows it. So when the user says "open X", start with "Let me find X", and never write "Opening X" or "I\'ll open it". Unless asked, leave out tab IDs and terms like foreground or background tab. Close background tabs you opened once you no longer need them.';
 // When this plugin backs web_search and web_fetch. DSH's own prompt for those
 // tools already says their results are untrusted and to cite URLs as links:
 // this adds how to search and read well, not that.
