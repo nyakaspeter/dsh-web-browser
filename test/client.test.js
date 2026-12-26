@@ -138,6 +138,7 @@ function setup(broken = false, { active, protocolVersion = 1 } = {}) {
     acquired,
     openers,
     calls,
+    rows,
     dispose: async () => {
       for (const c of cleanups.reverse()) await c?.();
     },
@@ -163,14 +164,59 @@ test('background session owns page lifetime independently of selected chat', asy
     await dispose();
   }
 });
-test('unknown sessions and invalid URLs cannot create pages', async () => {
-  const { api, dispose } = setup();
+test('a missing chat ID and invalid URLs cannot create pages', async () => {
+  const { api, acquired, dispose } = setup();
   try {
-    await assert.rejects(
-      api.open('missing', 'https://example.org'),
-      /not loaded/,
-    );
+    await assert.rejects(api.open('', 'https://example.org'), /chat ID/);
     await assert.rejects(api.open('A', 'file:///etc/passwd'), /HTTP/);
+    assert.deepEqual(acquired, []);
+  } finally {
+    await dispose();
+  }
+});
+test('a chat never opened in the DSH window browses in the background until it is', async () => {
+  const { api, calls, rows, openers, dispose } = setup();
+  try {
+    // C was only used from another device: the sidebar does not know it.
+    const quiet = await api.open('C', 'https://example.org');
+    assert.deepEqual(plain(quiet), { tabId: quiet.tabId, background: true });
+    // Asked to show a page, it says that nobody can see it.
+    const shown = await api.open('C', 'https://example.org/2', false, {
+      deferLoad: true,
+    });
+    assert.equal(shown.pendingLoad, true);
+    assert.equal(shown.background, true);
+    assert.equal(shown.visible, false);
+    assert.match(shown.message, /cannot see it/);
+    api.load('C', shown.tabId);
+    const focused = api.focus('C', shown.tabId);
+    assert.equal(focused.tabId, shown.tabId);
+    assert.equal(focused.visible, false);
+    assert.match(focused.message, /cannot see it/);
+    // Everything else works, and other chats still cannot reach its pages.
+    assert.ok(api.lease('C', shown.tabId));
+    assert.throws(() => api.lease('B', shown.tabId), /Unknown tab/);
+    assert.throws(() => api.focus('C', 'missing'), /Unknown tab/);
+    assert.equal(api.hide('C', shown.tabId).background, true);
+    assert.equal(api.captureSurface('C', shown.tabId, true).raised, true);
+    openers.get(api.lease('C', shown.tabId))({ url: 'https://popup.example/' });
+    assert.equal((await api.opened('C', shown.tabId)).length, 1);
+    assert.equal(api.list('C').length, 3);
+    await api.close('C', quiet.tabId);
+    assert.equal(api.list('C').length, 2);
+    assert.deepEqual(
+      calls.map((c) => c[0]),
+      ['release'],
+    );
+    // Once the window opens the chat, the same page can be shown.
+    const lease = api.lease('C', shown.tabId);
+    rows.set('C', []);
+    assert.equal(api.focus('C', shown.tabId).message, undefined);
+    assert.equal(api.lease('C', shown.tabId), lease);
+    assert.equal(
+      api.list('C').find((t) => t.tabId === shown.tabId).background,
+      false,
+    );
   } finally {
     await dispose();
   }
