@@ -193,6 +193,7 @@ const checks = [
     '"data-activity-text":""',
     '"data-activity-status-slot":""',
     '"data-activity-row":item.id',
+    '"data-activity-actions":""',
   ].map((s) => [`tab list: ${s}`, () => has('panel', s)]),
   // Pages outlive an archived or deleted chat without these.
   ...[

@@ -1158,6 +1158,7 @@ window.__ModuleLoader__.load({
 .dsh-agent-browser-address:focus{outline:1px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
 [data-activity-row]:has([data-web-browser-background]) :is([data-activity-text],[data-activity-status-slot]){color:var(--dsw-alias-label-tertiary)}
 [data-activity-row]:has([data-web-browser-background]) [data-activity-status-slot] img{opacity:.5}
+@media (hover:hover){[data-activity-row]:not(:hover):not(:has(:focus-visible))>[data-activity-actions]:has(.dsh-agent-browser-close){position:absolute;right:6px;opacity:0;pointer-events:none}}
 `;
 
     // ---- Tab list ------------------------------------------------------------
@@ -1331,6 +1332,8 @@ window.__ModuleLoader__.load({
           'button',
           {
             type: 'button',
+            // Hidden until its row is hovered, as DSH's own stop button is.
+            className: 'dsh-agent-browser-close',
             title: 'Close tab',
             'data-web-browser-background': background || undefined,
             'aria-label': `Close ${tab.title}`,
