@@ -11,7 +11,9 @@ window.__ModuleLoader__.load({
       // The entry's ID in cordis.patch.yml, which names its settings.
       ENTRY = 'web-browser',
       // Keep in sync with ENGINE in engine.js.
-      ENGINE = 'web-engine:';
+      ENGINE = 'web-engine:',
+      // Keep in sync with ICON_FRAGMENT in logs.js.
+      ICON_FRAGMENT = 'dsh-web-browser-icon';
     const h = React.createElement;
     const keyFor = (session, id) => JSON.stringify([session, id]);
 
@@ -375,7 +377,12 @@ window.__ModuleLoader__.load({
     // ---- Page registry and agent API ---------------------------------------
     function createPages({ sidebar, bridge, requestLayout }) {
       const owned = new Map(),
-        panels = new Map();
+        panels = new Map(),
+        listeners = new Set(),
+        // DSH's own tabs that an agent opened, not the user.
+        nativeOpened = new Set();
+      // A plugin page opened, closed, or moved in or out of the sidebar.
+      const changed = () => listeners.forEach((listener) => listener());
       let disposed = false,
         backgroundSequence = 0;
       // web_search and web_fetch run in hidden pages owned by no chat.
@@ -453,6 +460,7 @@ window.__ModuleLoader__.load({
         owned.delete(key);
         page.unsubscribe?.();
         page.container.remove();
+        changed();
         await bridge.release(page.lease);
       };
       const validURL = (value) => {
@@ -464,6 +472,35 @@ window.__ModuleLoader__.load({
         )
           throw new Error('HTTP(S) URL required');
         return u.href;
+      };
+      // A name and address to show for a page. A webview throws until it is
+      // ready, and starts on about:blank with the lease in its address.
+      const describe = (view, fallback) => {
+        let url, title;
+        try {
+          url = view?.getURL();
+          title = view?.getTitle();
+        } catch {}
+        if (!/^https?:/.test(url)) ({ url, title } = fallback);
+        try {
+          title ||= new URL(url).hostname;
+        } catch {}
+        return { view, url, title: title || 'Browser' };
+      };
+      // DSH's own tabs have no webview after a restart until the user restores
+      // them. DSH keeps their name and address here; without it the row is
+      // just called "Browser".
+      const savedPage = (session, id) => {
+        try {
+          const saved = localStorage.getItem(
+            `dsh.sidebar-browser.v1.${session}`,
+          );
+          const { entries, index } = JSON.parse(saved).byTab[id];
+          const { url, title } = entries[index];
+          return { url, title };
+        } catch {
+          return {};
+        }
       };
       // What people type in an address bar: "example.com/docs" has no scheme.
       const typedURL = (value) => {
@@ -494,6 +531,7 @@ window.__ModuleLoader__.load({
           .tabsIn(session)
           .find((t) => t.kind === 'browser' && !before.has(t.id));
         if (!tab) throw new Error('DSH did not create a native browser tab');
+        nativeOpened.add(keyFor(session, tab.id));
         for (let i = 0; i < 80; i++) {
           const view = nativeView(session, tab.id);
           if (view) {
@@ -569,11 +607,13 @@ window.__ModuleLoader__.load({
             lease: reservation.lease,
             container,
             view,
+            requestedURL: url,
             opened: [],
           };
           owned.set(key, page);
           container.append(view);
           document.body.append(container);
+          changed();
           await ready;
           // Search and fetch pages are read and reused: a popup from one
           // would be a hidden tab that nothing ever closes.
@@ -702,7 +742,10 @@ window.__ModuleLoader__.load({
             page.sidebarTabId = tab.id;
           }
           actions.focusTab(session, page.sidebarTabId);
+          // Focusing a tab does not open a sidebar the user has collapsed.
+          actions.setExpanded(session, true);
           requestLayout(true);
+          changed();
           return {
             tabId: id,
             visible: sidebar.mounted.getSnapshot() === session,
@@ -744,6 +787,7 @@ window.__ModuleLoader__.load({
           panels.delete(keyFor(session, id));
           if (tab) sidebar.closeIn(session, tab);
           requestLayout(true);
+          changed();
           return { tabId: id, background: true };
         },
         async close(session, id) {
@@ -798,10 +842,67 @@ window.__ModuleLoader__.load({
           [...owned.values()].find(
             (p) => p.session === session && p.sidebarTabId === tabId,
           ),
+        // What the tab list shows for a chat: its plugin pages, then the
+        // browser tabs DSH owns. Never throws: DSH draws from it.
+        tabsOf: (session) => [
+          ...[...owned.values()]
+            .filter((p) => p.session === session)
+            .map((p) => ({
+              tabId: p.tabId,
+              background: !p.sidebarTabId,
+              ...describe(p.view, { url: p.requestedURL }),
+            })),
+          // Unlike tabsIn, openTabs also knows a chat's saved tabs before DSH
+          // has loaded its sidebar, and reports every change.
+          ...sidebar.openTabs
+            .getSnapshot()
+            .filter((t) => t.sessionId === session && t.kind === 'browser')
+            .map((t) => ({
+              tabId: t.tabId,
+              background: false,
+              ...describe(
+                nativeView(session, t.tabId),
+                savedPage(session, t.tabId),
+              ),
+            })),
+        ],
+        isBackground: (session, id) =>
+          owned.get(keyFor(session, id))?.sidebarTabId === null,
+        // The chats that have browser tabs of any kind.
+        chats: () =>
+          [
+            ...new Set([
+              ...[...owned.values()].map((p) => p.session),
+              ...sidebar.openTabs
+                .getSnapshot()
+                .filter((t) => t.kind === 'browser')
+                .map((t) => t.sessionId),
+            ]),
+          ].filter((session) => !engine(session)),
+        // Closes what agents opened in a chat, or every browser tab it has.
+        closeChat(session, everything) {
+          for (const [key, page] of owned) {
+            if (page.session !== session) continue;
+            void release(key).catch(console.error);
+            if (page.sidebarTabId) sidebar.closeIn(session, page.sidebarTabId);
+          }
+          for (const { id, kind } of [...sidebar.tabsIn(session)])
+            if (
+              kind === 'browser' &&
+              (everything || nativeOpened.has(keyFor(session, id)))
+            )
+              sidebar.closeIn(session, id);
+        },
+        changed,
+        onChange: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
         dispose: async () => {
           disposed = true;
           await Promise.all([...owned.keys()].map(release));
           panels.clear();
+          listeners.clear();
         },
       };
     }
@@ -1055,7 +1156,279 @@ window.__ModuleLoader__.load({
 .dsh-agent-browser-address-box button{position:absolute;top:0;right:0;visibility:hidden}
 .dsh-agent-browser-address-box:focus-within button{visibility:visible}
 .dsh-agent-browser-address:focus{outline:1px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
+[data-activity-row]:has([data-web-browser-background]) :is([data-activity-text],[data-activity-status-slot]){color:var(--dsw-alias-label-tertiary)}
+[data-activity-row]:has([data-web-browser-background]) [data-activity-status-slot] img{opacity:.5}
 `;
+
+    // ---- Tab list ------------------------------------------------------------
+    // A "Browser tabs" section in DSH's Session panel, the one with
+    // "Environment": background pages have no other place on screen. DSH draws
+    // the rows; builds without the service do not get the section.
+    const PAGE_EVENTS = [
+      'page-title-updated',
+      'did-navigate',
+      'did-navigate-in-page',
+      'dom-ready',
+    ];
+    // Runs in the page: its icon as a small PNG, or null. The page loads the
+    // icon itself, and only from its own site: DSH's window must not request an
+    // address a page chose, and a canvas gives back nothing from other sites.
+    // Sites that keep their icon elsewhere mostly have a /favicon.ico as well.
+    const readIcon = async (fragment) => {
+      const links = [...document.querySelectorAll('link[rel~="icon" i]')];
+      const urls = [...links.map((l) => l.href), '/favicon.ico']
+        .map((href) => new URL(href, location.href))
+        .filter((u) => u.protocol === 'data:' || u.origin === location.origin);
+      for (const url of urls.slice(-4))
+        try {
+          url.hash = fragment;
+          const image = new Image();
+          image.src = url.href;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 32;
+          const context = canvas.getContext('2d');
+          context.drawImage(image, 0, 0, 32, 32);
+          const { data } = context.getImageData(0, 0, 32, 32);
+          let ink = 0,
+            light = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            ink += data[i + 3];
+            light +=
+              data[i + 3] *
+              (0.3 * data[i] + 0.6 * data[i + 1] + 0.1 * data[i + 2]);
+          }
+          if (!ink) continue;
+          // A dark icon would vanish on DSH's dark theme: give it a plate.
+          if (light < ink * 70) {
+            context.globalCompositeOperation = 'destination-over';
+            context.fillStyle = '#fff';
+            context.roundRect(0, 0, 32, 32, 6);
+            context.fill();
+          }
+          return canvas.toDataURL('image/png');
+        } catch {}
+      return null;
+    };
+    // The icon of each webview's current site, once it has arrived.
+    function createIcons(changed) {
+      const icons = new WeakMap();
+      return (view, url) => {
+        let origin;
+        try {
+          origin = new URL(url).origin;
+        } catch {}
+        if (!view || !origin) return;
+        const known = icons.get(view);
+        if (known?.origin === origin) return known.data;
+        const entry = { origin };
+        icons.set(view, entry);
+        // Electron runs it when the page has loaded. A page could answer with
+        // anything, so only a picture is accepted.
+        Promise.resolve()
+          .then(() =>
+            view.executeJavaScript(
+              `(${readIcon})(${JSON.stringify(ICON_FRAGMENT)})`,
+            ),
+          )
+          .then(
+            (data) => {
+              if (
+                icons.get(view) !== entry ||
+                typeof data !== 'string' ||
+                data.length > 20_000 ||
+                !/^data:image\/png;base64,[\w+/]+=*$/.test(data)
+              )
+                return;
+              entry.data = data;
+              changed();
+            },
+            // Navigated away or not ready: the next change tries again.
+            () => icons.get(view) === entry && icons.delete(view),
+          );
+      };
+    }
+    function observeTabs(sidebar, pages, iconOf, session) {
+      const actions = new Map();
+      let items = null;
+      // DSH compares callbacks by identity: one per tab avoids repaints.
+      const show = (id) => {
+        if (!actions.has(id))
+          actions.set(id, {
+            kind: 'goto',
+            onClick: () => {
+              try {
+                pages.api.focus(session, id);
+              } catch (error) {
+                console.error(error); // Closed a moment ago.
+              }
+            },
+          });
+        return actions.get(id);
+      };
+      const read = () => {
+        const tabs = pages.tabsOf(session);
+        for (const id of actions.keys())
+          if (!tabs.some((t) => t.tabId === id)) actions.delete(id);
+        return tabs.map(({ tabId, title, url, background, view }) => {
+          const icon = iconOf(view, url);
+          return {
+            id: tabId,
+            // Not "running", which DSH animates, nor "inactive": DSH hides all
+            // such rows once the panel is long, but keeps four of these.
+            status: 'waiting',
+            text: title,
+            time: null,
+            ...(icon && { icon }),
+            action: show(tabId),
+            details: {
+              statusText: background ? 'Background' : 'In sidebar',
+              ...(url && { description: [url] }),
+            },
+          };
+        });
+      };
+      return {
+        getSnapshot: () => (items ??= read()),
+        subscribe(listener) {
+          const update = () => {
+            items = null;
+            listener();
+          };
+          items = null;
+          const stops = [
+            pages.onChange(update),
+            sidebar.openTabs.subscribe(update),
+          ];
+          // Webview events do not bubble, but the document still captures
+          // them: this covers DSH's own tabs, which come and go.
+          for (const event of PAGE_EVENTS)
+            document.addEventListener(event, update, true);
+          return () => {
+            stops.forEach((stop) => stop());
+            for (const event of PAGE_EVENTS)
+              document.removeEventListener(event, update, true);
+          };
+        },
+      };
+    }
+    function registerTabList(ctx, sidebar, pages) {
+      if (
+        typeof sidebar.openTabs?.getSnapshot !== 'function' ||
+        typeof sidebar.openTabs.subscribe !== 'function'
+      )
+        return;
+      const iconOf = createIcons(pages.changed);
+      const Globe = () => h(icons.IconGlobeOutlineRegular, { size: 16 });
+      const Close = ({ ownerSession, itemId }) => {
+        // Also marks the row of a background tab, which STYLES draws fainter.
+        const background = React.useSyncExternalStore(pages.onChange, () =>
+          pages.isBackground(ownerSession, itemId),
+        );
+        const tab = pages.tabsOf(ownerSession).find((t) => t.tabId === itemId);
+        if (!tab) return null;
+        return h(
+          'button',
+          {
+            type: 'button',
+            title: 'Close tab',
+            'data-web-browser-background': background || undefined,
+            'aria-label': `Close ${tab.title}`,
+            onClick: () =>
+              void pages.api.close(ownerSession, itemId).catch(console.error),
+          },
+          h(icons.IconCloseOutlineRegular, { size: 14 }),
+        );
+      };
+      ctx.inject?.(['sessionPanelActivities', 'slots'], (inner) => {
+        inner.effect(() =>
+          inner.sessionPanelActivities.register({
+            id: PROVIDER,
+            order: 500, // After DSH's own sections, which end at 400.
+            title: () => 'Browser tabs',
+            showOnIsland: false,
+            observe: (session) => observeTabs(sidebar, pages, iconOf, session),
+          }),
+        );
+        for (const [part, component] of [
+          ['status', Globe],
+          ['actions', Close],
+        ]) {
+          const name = `conversation.session.panel.activity.item.${part}`;
+          inner.effect(() =>
+            inner.slots.inject(name, () =>
+              inner.slots.register(
+                {
+                  name,
+                  key: PROVIDER,
+                  inject: (sessionId) => ({ ownerSession: sessionId }),
+                },
+                component,
+              ),
+            ),
+          );
+        }
+      });
+    }
+
+    // ---- Archived and deleted chats ----------------------------------------
+    // DSH cannot open such a chat, so nobody could reach its pages any more,
+    // and DSH keeps even its own tabs running. An archived chat can come back,
+    // so it keeps the tabs the user opened. DSH itself has no deleting; other
+    // plugins add it.
+    function closeWithChat(ctx, sidebar, pages) {
+      if (typeof sidebar.openTabs?.getSnapshot !== 'function') return;
+      ctx.inject?.(['remote', 'remote.session', 'workspaces'], (inner) => {
+        const { remote, workspaces } = inner;
+        const archivedIds = () =>
+          workspaces.list.getSnapshot().archivedSessionIds;
+        const removed = new Set();
+        let timer,
+          known = archivedIds();
+        const sweep = async () => {
+          const chats = pages.chats();
+          if (!chats.length) return;
+          const result = await remote.session.list({});
+          if (!result.ok) return;
+          const rows = new Map(
+            result.value.items.map((row) => [row.sessionId, row]),
+          );
+          const archived = new Set(archivedIds());
+          // Subagents and side chats go with the chat they belong to.
+          const isArchived = (id) => {
+            const { origin, parentSessionId } = rows.get(id) ?? {};
+            return (
+              archived.has(id) ||
+              (['subagent', 'side'].includes(origin) &&
+                isArchived(parentSessionId))
+            );
+          };
+          for (const chat of chats) {
+            // DSH also reports a chat as removed when it only unloads it.
+            const deleted = removed.has(chat) && !rows.has(chat);
+            if (deleted || isArchived(chat)) pages.closeChat(chat, deleted);
+          }
+        };
+        // DSH offers to undo archiving for 7 seconds: keep the pages until then.
+        const schedule = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => void sweep().catch(console.error), 10_000);
+        };
+        inner.effect(() => () => clearTimeout(timer));
+        inner.effect(() =>
+          workspaces.list.subscribe(() => {
+            if (known === (known = archivedIds())) return;
+            schedule();
+          }),
+        );
+        inner.effect(() =>
+          remote.$on('api-session/removed', (session) => {
+            removed.add(session);
+            schedule();
+          }),
+        );
+      });
+    }
 
     // ---- Wiring ------------------------------------------------------------
     return {
@@ -1127,6 +1500,8 @@ window.__ModuleLoader__.load({
           }),
         );
         slot('sidebar.right.pane.tab', Body);
+        registerTabList(ctx, sidebar, pages);
+        closeWithChat(ctx, sidebar, pages);
         ctx.effect(() => {
           if (window.__dshWebBrowser)
             throw new Error('Sidebar control already loaded');

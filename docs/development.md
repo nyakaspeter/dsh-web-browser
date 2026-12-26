@@ -30,6 +30,10 @@ A plugin-owned webview keeps a stable DOM parent. Revealing it positions its exi
 
 Native tabs remain owned by DSH. Do not release their leases on plugin unload. Native opening expands the sidebar and may not initialize a guest in an off-screen chat, so background creation uses plugin-owned pages.
 
+The **Browser tabs** section is registered with DSH's `sessionPanelActivities` service (its README and source ship in `dsh-client-ui-session-panel` inside `app.asar`); DSH draws the section and its rows, the plugin supplies the items, the globe and the ✕. Whatever the items are read from must not throw, because DSH's own panel would break with it. Rows report `waiting`: DSH animates `running`, and hides `inactive` rows entirely once the panel lists more than ten items. DSH's own tabs have no webview after a restart, so their names come from its saved `dsh.sidebar-browser.v1` state. Page icons are loaded by the page itself, from its own site only, and handed over as a small PNG: DSH's window must never request an address a page chose. Those requests carry a URL fragment so that `logs` leaves them out. Background rows are drawn fainter through a mark on the ✕ and DSH's `data-activity-*` attributes.
+
+DSH keeps the browser tabs of archived chats running, its own included, although it cannot open those chats. The window part therefore watches the `workspaces` service's `archivedSessionIds` and the `api-session/removed` event, which plugins that delete chats send too. That event alone proves nothing, because DSH also sends it when it only unloads a chat, so the fresh list from `remote.session.list` decides. Which of DSH's own tabs an agent opened is only remembered until the window reloads.
+
 `sidebar.actionsFor(session)` is undefined until DSH's window has opened that chat (checked on 0.3.0-rc.5), as with a chat used only from a phone's browser. Only showing a page needs it: background pages must keep working without it, and `open` with `background:false` and `focus` then return `visible:false` with a message instead of failing.
 
 Page setup (`PageContext.init`) and opening a tab do not run under the calling action's abort signal. Setup is shared by every later action on the tab, so a cancel must not leave it half done; an open that stopped half way would leave a tab nobody was told about, so it finishes and the tab is closed again if the caller has gone. In-page scrolling always passes `behavior: 'instant'`: pages with `scroll-behavior: smooth` would otherwise report positions from before the scroll.
@@ -75,7 +79,7 @@ This runs interaction, compact-read and feature checks. The feature check goes t
 
 Fixture scripts clean up their own tabs.
 
-Check manually that background opens leave the sidebar unchanged, reveal preserves form/page state, native tabs retain their toolbar, and minimized screenshot failures do not trigger retries. Verify an actual agent turn after changes to tool guidance or attachment output.
+Check manually that the **Browser tabs** section lists, shows and closes background and native tabs, that archiving a chat closes its agent's tabs and an undo within 10 seconds keeps them, that background opens leave the sidebar unchanged, reveal preserves form/page state, native tabs retain their toolbar, and minimized screenshot failures do not trigger retries. Verify an actual agent turn after changes to tool guidance or attachment output.
 
 ## Packaging
 

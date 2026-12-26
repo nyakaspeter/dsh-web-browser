@@ -4,6 +4,9 @@ const MAX_REQUESTS = 100,
   MAX_CONSOLE = 50,
   MAX_BODY = 20000,
   MAX_POST = 2000;
+// Marks the plugin's own request for a page's icon, which the agent must not
+// mistake for the page's. Keep in sync with ICON_FRAGMENT in client.js.
+export const ICON_FRAGMENT = 'dsh-web-browser-icon';
 const TEXTUAL =
   /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded)|[^;]*\+(json|xml))/i;
 
@@ -13,6 +16,7 @@ export class PageLogs {
     this.requests = []; // oldest first
     this.byId = new Map(); // `${session}|${requestId}` -> entry
     this.console = [];
+    this.ownRequests = new Set();
     this.seq = 0;
     this.consoleSeq = 0;
     this.seen = { problems: [0, 0], requests: [0, 0], console: [0, 0] };
@@ -26,6 +30,10 @@ export class PageLogs {
     const on = (method, fn) => this.disposers.push(this.cdp.on(method, fn));
     on('Network.requestWillBeSent', (e, sid) => {
       if (!e.request) return;
+      if (e.request.urlFragment === `#${ICON_FRAGMENT}`) {
+        this.ownRequests.add(e.requestId);
+        return;
+      }
       const previous = this.byId.get(this.key(sid, e.requestId));
       if (previous && e.redirectResponse) {
         previous.status = e.redirectResponse.status;
@@ -100,12 +108,13 @@ export class PageLogs {
         },
       ),
     );
-    on('Log.entryAdded', ({ entry }) =>
+    on('Log.entryAdded', ({ entry }) => {
+      if (this.ownRequests.has(entry.networkRequestId)) return;
       this.log(entry.level === 'verbose' ? 'debug' : entry.level, entry.text, {
         url: entry.url,
         lineNumber: entry.lineNumber,
-      }),
-    );
+      });
+    });
   }
   log(level, text, frame) {
     const where = frame?.url
