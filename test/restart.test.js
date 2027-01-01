@@ -13,12 +13,16 @@ import { join } from 'node:path';
 import {
   DEBUG_FLAGS,
   performRestart,
+  restartPrompt,
   pruneClaims,
   waitForStableEndpoint,
 } from '../src/restart.js';
-import { isDesktopCommand } from '../src/desktop.js';
+import { SidebarController } from '../src/controller.js';
+import { isDesktopCommand, requestQuit, waitForExit } from '../src/desktop.js';
 
 const desktop = {
+  platform: 'darwin',
+  app: '/Applications/DeepSeek Harness.app',
   pid: 10,
   key: 'k10',
   binary: '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness',
@@ -54,6 +58,30 @@ test('a normal launch is quit once and relaunched with debugging flags', async (
   assert.equal(JSON.parse(await read('restart-success.json')).endpoint, base);
   assert.ok(!files.includes('restart-pending.txt'));
 });
+test('macOS waits for manual Quit silently if automation fails', async () => {
+  const calls = [];
+  const { result, events, files } = await scenario({
+    quit: (d) =>
+      requestQuit(d, async (program, args) => {
+        calls.push([program, args]);
+        throw new Error('Permission denied');
+      }),
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], '/usr/bin/osascript');
+  assert.equal(calls[0][1].at(-1), desktop.app);
+  assert.deepEqual(events, ['exited', ['launch', DEBUG_FLAGS]]);
+  assert.equal(result.status, 'restarted');
+  assert.ok(!files.includes('restart-error.txt'));
+});
+
+test('macOS skips the fallback notification when AppleScript succeeds', async () => {
+  const calls = [];
+  await requestQuit(desktop, async (...args) => calls.push(args));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0][1].join(' '), /to quit/);
+});
+
 test('a DSH reopened by the user while waiting is left to its own plugin', async () => {
   let afterExit = false;
   const { result, events, files } = await scenario({
@@ -100,6 +128,69 @@ test('each launch is claimed once and an already restarted launch is not retried
   });
   assert.equal(enabled.status, 'already-enabled');
 });
+test('after timeout a browser call arms a manual wait without another Quit request', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-restart-'));
+  const events = [];
+  let tick = 0;
+  const deps = {
+    directory,
+    discover: async () => null,
+    inspect: async () => original,
+    list: async () => [],
+    quit: async () => events.push('automatic quit'),
+    waitExit: (record) =>
+      waitForExit(record, {
+        inspect: async () => original,
+        now: () => tick,
+        sleep: async (ms) => {
+          tick += ms;
+        },
+      }),
+    launch: async () => events.push('launch'),
+    stable: async () => base,
+  };
+  assert.equal((await performRestart(desktop, deps)).status, 'failed');
+  assert.equal(tick, 60000);
+  const expired = await performRestart({ ...desktop, manual: true }, deps);
+  assert.equal(expired.status, 'failed');
+  assert.equal(tick, 120000);
+  assert.deepEqual(events, ['automatic quit']);
+  let attempt;
+  const controller = new SidebarController({
+    stateDir: directory,
+    endpoint: { get: async () => null },
+    requestRestart: async ({ manual }) => {
+      attempt = performRestart(
+        { ...desktop, manual },
+        {
+          ...deps,
+          waitExit: async () => {
+            const duplicate = await performRestart(
+              { ...desktop, manual },
+              deps,
+            );
+            assert.equal(duplicate.status, 'claimed-elsewhere');
+            events.push('user quit');
+          },
+        },
+      );
+      return restartPrompt(desktop.platform, manual);
+    },
+  });
+  await assert.rejects(
+    controller.run({ action: 'close' }, 'idle', undefined, { cleanup: true }),
+    /unavailable/,
+  );
+  assert.equal(attempt, undefined);
+  await assert.rejects(
+    controller.run({ action: 'list' }, 'chat'),
+    /Ask the user to quit DSH now.*⌘Q.*60-second/,
+  );
+  const result = await attempt;
+  assert.equal(result.status, 'restarted', result.error);
+  assert.deepEqual(events, ['automatic quit', 'user quit', 'launch']);
+});
+
 test('stable endpoint needs a flagged process and the same port after settling', async () => {
   const sleep = async () => {};
   // A short-lived launch publishes a port, then exits before settling.
@@ -132,6 +223,77 @@ test('stable endpoint needs a flagged process and the same port after settling',
     base,
   );
 });
+for (const [platform, prompt] of [
+  ['win32', /system tray/],
+  ['darwin', /⌘Q/],
+  ['linux', /Ctrl\+Q/],
+]) {
+  test(
+    platform + ' tool prompt survives duplicate helpers until exit',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'dsh-restart-'));
+      const target = { ...desktop, platform };
+      const controller = new SidebarController({ stateDir: directory });
+      const deps = {
+        directory,
+        discover: async () => null,
+        inspect: async () => original,
+        quit: async () => {},
+        waitExit: async () => {
+          const duplicate = await performRestart(target, deps);
+          assert.equal(duplicate.status, 'claimed-elsewhere');
+          const error = await controller.unavailable();
+          assert.match(error.message, prompt);
+          assert.match(error.message, /reopen automatically/);
+        },
+        list: async () => [],
+        launch: async () => {},
+        stable: async () => base,
+      };
+      const result = await performRestart(target, deps);
+      assert.equal(result.status, 'restarted', result.error);
+      assert.ok(!(await readdir(directory)).includes('restart-pending.txt'));
+    },
+  );
+}
+
+test('Windows requests native Exit for the claimed desktop without a popup', async () => {
+  const scripts = [];
+  await requestQuit({ platform: 'win32', pid: 42 }, async (command) => {
+    scripts.push(command);
+  });
+  assert.equal(scripts.length, 1);
+  assert.match(scripts[0], /^\$desktopId = 42\n/);
+  assert.match(scripts[0], /InvokePattern/);
+  assert.doesNotMatch(scripts[0], /CloseMainWindow|Stop-Process|SendKeys/);
+});
+
+test('Windows falls back to tray Quit if the menu is missing or inaccessible', async () => {
+  for (const fail of [false, true]) {
+    const scripts = [];
+    await requestQuit({ platform: 'win32', pid: 42 }, async (command) => {
+      scripts.push(command);
+      if (fail) throw new Error('UI unavailable');
+      return { stdout: '' };
+    });
+    assert.equal(scripts.length, 1);
+  }
+});
+
+test('a Windows worker left behind after Quit is not a reopened desktop', () => {
+  const binary = String.raw`C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe`;
+  const runner = String.raw`C:\Program Files\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-subprocess-local\lib\runner.js`;
+  assert.equal(
+    isDesktopCommand(
+      `"${binary}" "${runner}" -- "dsh-cua-windows.exe" --serve`,
+      binary,
+      'win32',
+    ),
+    false,
+  );
+  assert.equal(isDesktopCommand(`"${binary}"`, binary, 'win32'), true);
+});
+
 test('DSH main processes are recognized without helpers or the Node host', () => {
   const mac = desktop.binary;
   assert.equal(

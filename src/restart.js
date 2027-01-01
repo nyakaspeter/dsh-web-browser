@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { discoverEndpoint } from './endpoint.js';
 import {
   RESTART_FLAG,
+  QUIT_TIMEOUT_MS,
   inspectProcess,
   launchDesktop,
   listDesktops,
@@ -11,6 +12,20 @@ import {
   stateDirectory,
   waitForExit,
 } from './desktop.js';
+
+const quitInstructions = {
+  darwin: 'Press ⌘Q in DeepSeek Harness.',
+  linux: 'Press Ctrl+Q in DeepSeek Harness.',
+  win32:
+    'Right-click the DeepSeek Harness system tray icon and choose Quit DeepSeek Harness. Closing the window only hides it.',
+};
+
+export function restartPrompt(platform, manual) {
+  const action = manual
+    ? 'Ask the user to quit DSH now to enable browser debugging.'
+    : 'DSH is trying to restart with debugging enabled. If it stays open, ask the user to quit now.';
+  return `${action} ${quitInstructions[platform]} DSH will reopen automatically if it exits during the ${QUIT_TIMEOUT_MS / 1000}-second wait. Retry the original request after DSH reopens.`;
+}
 
 export const DEBUG_FLAGS = [
   RESTART_FLAG,
@@ -67,7 +82,7 @@ export async function pruneClaims(claims, now = Date.now()) {
   }
 }
 
-// One automatic restart per manual launch: claim it, ask DSH to quit, wait for
+// One active attempt per launch: claim it, request Quit only at startup, wait for
 // the exact process to exit, and relaunch with debugging unless the user has
 // already reopened DSH (that launch's own plugin then handles its restart).
 export async function performRestart(
@@ -85,6 +100,8 @@ export async function performRestart(
 ) {
   await mkdir(directory, { recursive: true });
   const file = (name) => join(directory, name);
+  let pending = false;
+  let releaseClaim = false;
   try {
     if (await discover()) return { status: 'already-enabled' };
     const original = await inspect();
@@ -115,9 +132,10 @@ export async function performRestart(
       );
     await writeFile(
       file('restart-pending.txt'),
-      'Quit DSH normally to finish enabling browser control. It will reopen automatically. This request expires after five minutes.',
+      restartPrompt(desktop.platform, desktop.manual),
     );
-    await quit(desktop);
+    pending = true;
+    if (!desktop.manual) await quit(desktop);
     await waitExit(original);
     if ((await list(desktop)).length) return { status: 'reopened-by-user' };
     await launch(desktop, DEBUG_FLAGS);
@@ -133,9 +151,15 @@ export async function performRestart(
     );
     return { status: 'restarted', endpoint: base };
   } catch (error) {
+    releaseClaim = pending && error.code === 'DSH_QUIT_TIMEOUT';
     await writeFile(file('restart-error.txt'), String(error.message));
     return { status: 'failed', error: error.message };
   } finally {
-    await rm(file('restart-pending.txt'), { force: true });
+    if (pending) await rm(file('restart-pending.txt'), { force: true });
+    // Let a later tool call try again only after this helper has stopped waiting.
+    if (releaseClaim)
+      await rm(join(directory, 'launch-attempts', desktop.key), {
+        force: true,
+      });
   }
 }

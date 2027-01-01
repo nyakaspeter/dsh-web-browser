@@ -51,7 +51,9 @@ export function apply(ctx, config) {
     // Downloads cut off by a quit or crash leave hidden partial files.
     sweepAllPartials().catch(() => {}),
   );
-  const controller = new SidebarController();
+  const controller = new SidebarController({
+    requestRestart: ensureDesktopDebugging,
+  });
   ctx.effect(() => () => controller.dispose());
   const devices = trackDevices(ctx);
   let web;

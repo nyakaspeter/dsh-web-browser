@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const icons = require('@deepseek-ai/dsh-client-ui-primitives');
     // Keep BUILD synchronized with package.json; the compatibility test checks it.
-    const BUILD = '0.16.4',
+    const BUILD = '0.17.0',
       KIND = 'agent-browser',
       PROVIDER = 'dsh-web-browser',
       // The entry's ID in cordis.patch.yml, which names its settings.

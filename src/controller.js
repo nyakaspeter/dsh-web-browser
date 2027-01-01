@@ -38,7 +38,8 @@ const inView = (lease, body) =>
   `(()=>{const view=[...document.querySelectorAll('webview')].find(v=>v.getAttribute('name')===${J(lease)});if(!view)throw new Error('Browser view disappeared; read the page again.');${body}})()`;
 
 export class SidebarController {
-  constructor({ endpoint, stateDir = stateDirectory() } = {}) {
+  constructor({ endpoint, stateDir = stateDirectory(), requestRestart } = {}) {
+    this.requestRestart = requestRestart;
     this.stateDir = stateDir;
     this.endpoints =
       typeof endpoint === 'string'
@@ -120,16 +121,16 @@ export class SidebarController {
         this.connecting.delete(target.id);
     }
   }
-  async unavailable(cause) {
-    let detail = '';
+  async unavailable(cause, detail = '') {
     for (const file of ['restart-pending.txt', 'restart-error.txt']) {
+      if (detail) break;
       try {
         detail = await readFile(join(this.stateDir, file), 'utf8');
         break;
       } catch {}
     }
     return new Error(
-      `DSH debugging is unavailable. ${detail || 'Automatic setup may still be starting. If it remains unavailable, quit and reopen DSH manually once.'} Do not repeatedly retry or restart in a loop.`,
+      `DSH debugging is unavailable. ${detail || 'Automatic setup may still be starting.'} Do not repeatedly retry or restart in a loop.`,
       { cause },
     );
   }
@@ -202,7 +203,12 @@ export class SidebarController {
     } catch (error) {
       throw await this.unavailable(error);
     }
-    if (!base) throw await this.unavailable();
+    if (!base) {
+      const detail = context.cleanup
+        ? undefined
+        : await this.requestRestart?.({ manual: true });
+      throw await this.unavailable(undefined, detail);
+    }
     if (base !== this.base) {
       for (const c of [...this.connections.values()]) this.release(c);
       this.base = base;

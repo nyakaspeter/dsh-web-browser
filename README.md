@@ -6,7 +6,7 @@ Free web search and page fetching for DeepSeek Harness, with no API keys: DSH's 
 
 Formerly **dsh-sidebar-browser-control**. To switch, uninstall the old plugin first: both add the same browser tool. Downloads move to the new folder automatically.
 
-Startup supports macOS, Windows, and Linux. Desktop integration has been tested on macOS; Windows/Linux still need real-app validation.
+Startup supports macOS, Windows, and Linux. Desktop integration has been tested on macOS; Windows automatic restart has also been tested. Linux still needs real-app validation.
 
 ## Install
 
@@ -18,7 +18,13 @@ https://github.com/nyakaspeter/dsh-web-browser
 
 Enable the plugin, then fully quit and reopen DSH. Launch DSH normally—no terminal setup, path settings, or build step is needed. The plugin detects the running installation and its bundled runtime. It may relaunch DSH once to enable local debugging; it does not modify the app bundle.
 
-On Linux, quit DSH normally when browser setup is pending; the helper reopens it automatically. On Windows, do the same if closing the window leaves DSH in the tray. The pending restart expires after five minutes and never force-quits the app.
+If automatic Quit fails, a browser tool call during setup returns instructions for your platform. The plugin shows no desktop notification. DSH may still ask for confirmation if tasks are running.
+
+- **macOS** — Press **⌘Q** in DSH.
+- **Windows** — Right-click the DSH tray icon and choose **Quit DeepSeek Harness**. Closing the window only hides it.
+- **Linux** — Press **Ctrl+Q** in DSH.
+
+At startup, the helper waits one minute after requesting Quit. If that times out, the next browser call starts a fresh one-minute wait and tells you how to quit manually. It leaves DSH open until you quit. Calls during an active wait do not extend it. After DSH reopens automatically, repeat your original request.
 
 DSH has no plugin auto-update. When a newer GitHub release exists, the plugin's page in **Plugins** shows an **Update available** tag next to the version (checked at most once a day; click it to open the release). To update, add the repository URL again in **Plugins → Add plugin**, then fully quit and reopen DSH.
 

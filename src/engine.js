@@ -199,7 +199,9 @@ export class WebEngine {
     slot.tabId = null;
     if (tabId)
       await this.controller
-        .run({ action: 'close', tabId }, slot.session)
+        .run({ action: 'close', tabId }, slot.session, undefined, {
+          cleanup: true,
+        })
         .catch(() => {});
   }
 

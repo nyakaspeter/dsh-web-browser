@@ -5,9 +5,10 @@ import { dirname, join, win32, posix } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 export const RESTART_FLAG = '--dsh-sidebar-restarted';
+export const QUIT_TIMEOUT_MS = 60_000;
 
 const exec = promisify(execFile);
-const powershell = (script) =>
+const powershell = (script, timeout = 10000) =>
   exec(
     'powershell.exe',
     [
@@ -17,7 +18,7 @@ const powershell = (script) =>
       '-EncodedCommand',
       Buffer.from(script, 'utf16le').toString('base64'),
     ],
-    { windowsHide: true, timeout: 10000 },
+    { windowsHide: true, timeout },
   );
 
 export function installation(
@@ -173,6 +174,14 @@ export async function inspectProcess(pid, platform = process.platform) {
   });
 }
 
+// Windows also runs local subprocesses under DeepSeek Harness.exe. Their
+// runner can outlive the window, but cannot take over a desktop launch.
+function isHelper(command) {
+  return /--type=|--expose-internals|auto-restart\.mjs|[\\/]dsh-subprocess-local[\\/]lib[\\/]runner\.js(?=["\s]|$)/i.test(
+    command,
+  );
+}
+
 export async function discoverDesktop({
   pid = process.ppid,
   platform = process.platform,
@@ -186,14 +195,21 @@ export async function discoverDesktop({
     if (
       record.binary &&
       /(?:deepseek[ -]?harness|dsh)(?:\.exe)?$/i.test(record.binary) &&
-      !/(?:--type=|--expose-internals|auto-restart\.mjs)/.test(record.command)
+      !isHelper(record.command)
     ) {
       const paths = installation(record.binary, platform, env);
       await exists(paths.resources);
       for (const node of paths.nodes) {
         try {
           await exists(node);
-          return { ...paths, pid: record.pid, key: record.key, node, platform };
+          return {
+            ...paths,
+            pid: record.pid,
+            key: record.key,
+            restarted: record.restarted,
+            node,
+            platform,
+          };
         } catch {}
       }
       throw new Error('DSH bundled Node runtime was not found.');
@@ -203,29 +219,69 @@ export async function discoverDesktop({
   throw new Error('Could not identify the parent DSH desktop installation.');
 }
 
-export async function requestQuit(desktop) {
-  if (desktop.platform === 'darwin') {
-    await exec(
-      '/usr/bin/osascript',
-      [
-        '-e',
-        'on run argv',
-        '-e',
-        'tell application (item 1 of argv) to quit',
-        '-e',
-        'end run',
-        desktop.app,
-      ],
-      { timeout: 15000 },
-    );
-  } else if (desktop.platform === 'win32') {
-    // WM_CLOSE allows DSH to refuse closure or show its normal confirmation.
-    await powershell(
-      `$p = Get-Process -Id ${desktop.pid} -ErrorAction Stop; [void]$p.CloseMainWindow()`,
-    );
+// Electron's POSIX shutdown handler posts Browser::Quit to the UI thread.
+// Without a handler SIGTERM would terminate the process directly. Only send
+// it once, since Electron resets the handler after the first request.
+export async function requestLinuxQuit(
+  desktop,
+  { read = readFile, inspect = inspectProcess, signal = process.kill } = {},
+) {
+  const { pid, key, binary } = desktop;
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !key || !binary)
+    throw new Error('Invalid desktop identity');
+  const status = await read(`/proc/${pid}/status`, 'utf8').catch(() => '');
+  const caught = /^SigCgt:\s*([0-9a-f]+)$/im.exec(status)?.[1];
+  // Linux SIGTERM is signal 15, represented by bit 14 in SigCgt.
+  if (!caught || !(BigInt('0x' + caught) & (1n << 14n))) return;
+  const current = await inspect(pid, 'linux');
+  if (!current) return;
+  if (current.key !== key || current.binary !== binary)
+    throw new Error('Desktop process identity changed; restart skipped.');
+  try {
+    signal(pid, 'SIGTERM');
+  } catch (error) {
+    // Already exiting or unable to signal: let waitForExit handle normal Quit.
+    if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
   }
-  // Linux has no universal graceful close API (X11/Wayland). Wait for normal
-  // user Quit instead of sending a signal that bypasses DSH's shutdown checks.
+}
+
+export async function requestQuit(
+  desktop,
+  run = desktop.platform === 'darwin' ? exec : powershell,
+) {
+  if (desktop.platform === 'darwin') {
+    try {
+      await run(
+        '/usr/bin/osascript',
+        [
+          '-e',
+          'on run argv',
+          '-e',
+          'tell application (item 1 of argv) to quit',
+          '-e',
+          'end run',
+          desktop.app,
+        ],
+        { timeout: 15000 },
+      );
+    } catch {
+      // Keep waiting for manual Quit if AppleScript fails.
+    }
+  } else if (desktop.platform === 'win32') {
+    if (!Number.isSafeInteger(desktop.pid) || desktop.pid <= 0)
+      throw new Error('Invalid desktop PID');
+    try {
+      const script = await readFile(
+        new URL('./windows-quit.ps1', import.meta.url),
+        'utf8',
+      );
+      await run(`$desktopId = ${desktop.pid}\n${script}`, 20000);
+    } catch {
+      // Keep waiting for manual Quit if UI Automation fails.
+    }
+  } else if (desktop.platform === 'linux') {
+    await requestLinuxQuit(desktop);
+  }
 }
 
 export async function launchDesktop(desktop, flags) {
@@ -262,7 +318,7 @@ export async function waitForExit(
     inspect = inspectProcess,
     now = Date.now,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    timeout = 300000,
+    timeout = QUIT_TIMEOUT_MS,
   } = {},
 ) {
   const deadline = now() + timeout;
@@ -273,16 +329,17 @@ export async function waitForExit(
       throw new Error('Desktop process identity changed; restart skipped.');
     await sleep(500);
   }
-  throw new Error(
-    'DSH did not quit within five minutes; restart cancelled without forcing shutdown.',
+  const error = new Error(
+    `DSH did not quit within ${timeout / 1000} seconds; restart cancelled without forcing shutdown. The next browser call can request another restart.`,
   );
+  error.code = 'DSH_QUIT_TIMEOUT';
+  throw error;
 }
 
 // A DSH main process: same executable (by name, since AppImage mount paths
 // change per launch), excluding Chromium helpers, the Node host and this helper.
 export function isDesktopCommand(command, binary, platform = process.platform) {
-  if (/(?:--type=|--expose-internals|auto-restart\.mjs)/.test(command))
-    return false;
+  if (isHelper(command)) return false;
   const text = command.replace(/^"/, '');
   if (platform === 'linux') {
     const program = text.split(' ')[0];

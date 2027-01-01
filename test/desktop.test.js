@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   waitForExit,
   installation,
@@ -7,6 +9,8 @@ import {
   processIdentity,
   discoverDesktop,
   inspectProcess,
+  requestLinuxQuit,
+  requestQuit,
   RESTART_FLAG,
 } from '../src/desktop.js';
 
@@ -119,6 +123,58 @@ test('discovery follows only ancestors and skips host/renderer processes', async
     /missing/,
   );
 });
+
+test('Linux requests Quit once only for a matching process catching SIGTERM', async () => {
+  const desktop = { pid: 42, key: 'launch', binary: '/opt/dsh' };
+  const signals = [];
+  const deps = {
+    read: async (path) => {
+      assert.equal(path, '/proc/42/status');
+      return 'Name:\tdsh\nSigCgt:\t8000000000004002\n';
+    },
+    inspect: async () => desktop,
+    signal: (...args) => signals.push(args),
+  };
+  for (const status of ['', 'SigCgt:\t8000000000000002', 'SigIgn:\t4000']) {
+    await requestLinuxQuit(desktop, { ...deps, read: async () => status });
+  }
+  for (const change of [{ key: 'reused' }, { binary: '/other' }]) {
+    await assert.rejects(
+      requestLinuxQuit(desktop, {
+        ...deps,
+        inspect: async () => ({ ...desktop, ...change }),
+      }),
+      /identity changed/,
+    );
+  }
+  assert.deepEqual(signals, []);
+  await requestLinuxQuit(desktop, deps);
+  assert.deepEqual(signals, [[42, 'SIGTERM']]);
+});
+
+test(
+  'Linux native Quit reaches the child shutdown handler',
+  {
+    skip: process.platform !== 'linux',
+    timeout: 10000,
+  },
+  async (t) => {
+    const child = spawn(process.execPath, [
+      '-e',
+      `
+    process.on('SIGTERM', () => process.exit(0));
+    process.stdin.resume();
+    console.log('ready');
+  `,
+    ]);
+    t.after(() => child.stdin.end());
+    const exit = once(child, 'exit');
+    await once(child.stdout, 'data');
+    const record = await inspectProcess(child.pid);
+    await requestQuit({ ...record, platform: 'linux' });
+    assert.deepEqual(await exit, [0, null]);
+  },
+);
 
 test('native process inspection identifies the current test process', async () => {
   const record = await inspectProcess(process.pid);
