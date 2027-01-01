@@ -235,6 +235,7 @@ test('background session owns page lifetime independently of selected chat', asy
     assert.equal(api.list('A').length, 1);
     assert.equal(api.list('B').length, 0);
     assert.ok(api.lease('A', tab.tabId));
+    assert.deepEqual([...api.filterTabs()], [api.lease('A', tab.tabId)]);
     assert.throws(() => api.lease('B', tab.tabId), /another chat/);
     api.focus('A', tab.tabId);
     await api.close('A', tab.tabId);
@@ -589,6 +590,7 @@ test('native pages retain DSH ownership on plugin disposal', async () => {
   const tab = await api.open('B', 'https://example.org', false);
   assert.equal(api.list('B')[0].native, true);
   assert.match(api.lease('B', tab.tabId), /^native-B/);
+  assert.deepEqual([...api.filterTabs()], [api.lease('B', tab.tabId)]);
   assert.throws(() => api.lease('A', tab.tabId), /Unknown tab/);
   await dispose();
   assert.equal(

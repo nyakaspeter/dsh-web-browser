@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, readFile, readlink, rename } from 'node:fs/promises';
+import { access, readFile, readdir, readlink, rename } from 'node:fs/promises';
 import { dirname, join, win32, posix } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -89,7 +89,7 @@ export async function migrateStateDirectory(directory = stateDirectory()) {
 }
 
 // Electron's default userData directory for the "@deepseek-ai/dsh-desktop" app name.
-// Chromium writes DevToolsActivePort here whenever remote debugging is enabled.
+// Chromium writes DevToolsActivePort here for automatic port selection.
 export function userDataDirectory(
   platform = process.platform,
   env = process.env,
@@ -282,6 +282,55 @@ export async function requestQuit(
   } else if (desktop.platform === 'linux') {
     await requestLinuxQuit(desktop);
   }
+}
+
+// An explicit port is briefly unreserved between selection and launch.
+// Check the actual listener before trusting its browser socket identifier.
+export async function ownsListener(pid, port, platform = process.platform) {
+  if (
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  )
+    return false;
+  if (platform === 'win32') {
+    const { stdout } = await powershell(
+      `Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort ${port} -State Listen -OwningProcess ${pid} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess`,
+    );
+    return Number(stdout.trim()) === pid;
+  }
+  if (platform === 'darwin') {
+    const { stdout } = await exec(
+      '/usr/sbin/lsof',
+      [
+        '-nP',
+        '-a',
+        '-p',
+        String(pid),
+        '-iTCP@127.0.0.1:' + port,
+        '-sTCP:LISTEN',
+        '-Fp',
+      ],
+      { timeout: 5000 },
+    );
+    return stdout.trim() === 'p' + pid;
+  }
+  const address =
+    '0100007F:' + port.toString(16).toUpperCase().padStart(4, '0');
+  const table = await readFile(`/proc/${pid}/net/tcp`, 'utf8');
+  const row = table
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .find((fields) => fields[1] === address && fields[3] === '0A');
+  if (!row) return false;
+  const directory = `/proc/${pid}/fd`;
+  for (const fd of await readdir(directory)) {
+    const link = await readlink(join(directory, fd)).catch(() => null);
+    if (link === `socket:[${row[9]}]`) return true;
+  }
+  return false;
 }
 
 export async function launchDesktop(desktop, flags) {

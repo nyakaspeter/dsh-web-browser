@@ -3,10 +3,7 @@ import { CDP, targets } from '../src/cdp.js';
 import { discoverEndpoint } from '../src/endpoint.js';
 try {
   const base = await discoverEndpoint();
-  if (!base)
-    throw new Error(
-      'no verified DevToolsActivePort endpoint (DSH was not launched with debugging)',
-    );
+  if (!base) throw new Error('no verified DSH debugging endpoint');
   const all = await targets(base),
     apps = all.filter((t) => t.url === 'dsh-app://app/' && t.type === 'page');
   if (!apps.length) throw new Error('DSH application target not found');

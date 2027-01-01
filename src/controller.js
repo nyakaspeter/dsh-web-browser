@@ -38,7 +38,18 @@ const inView = (lease, body) =>
   `(()=>{const view=[...document.querySelectorAll('webview')].find(v=>v.getAttribute('name')===${J(lease)});if(!view)throw new Error('Browser view disappeared; read the page again.');${body}})()`;
 
 export class SidebarController {
-  constructor({ endpoint, stateDir = stateDirectory(), requestRestart } = {}) {
+  constructor({
+    endpoint,
+    stateDir = stateDirectory(),
+    requestRestart,
+    getConsent = () => undefined,
+    getBlocker = () => undefined,
+  } = {}) {
+    this.getConsent = getConsent;
+    this.getBlocker = () =>
+      getBlocker(
+        this.languages ?? [Intl.DateTimeFormat().resolvedOptions().locale],
+      );
     this.requestRestart = requestRestart;
     this.stateDir = stateDir;
     this.endpoints =
@@ -188,6 +199,14 @@ export class SidebarController {
     main.client = { at: Date.now(), value };
     return value;
   }
+  useEndpoint(base) {
+    if (base === this.base) return;
+    for (const c of [...this.connections.values()]) this.release(c);
+    this.base = base;
+    this.targetCache = null;
+    this.filterHost = null;
+    this.browserIdentity = undefined;
+  }
   async execute(args, session, signal, context = {}) {
     signal?.throwIfAborted();
     const elsewhere = context.remote;
@@ -209,12 +228,7 @@ export class SidebarController {
         : await this.requestRestart?.({ manual: true });
       throw await this.unavailable(undefined, detail);
     }
-    if (base !== this.base) {
-      for (const c of [...this.connections.values()]) this.release(c);
-      this.base = base;
-      this.targetCache = null;
-      this.browserIdentity = undefined;
-    }
+    this.useEndpoint(base);
     let all;
     try {
       all = await this.targets(args.action === 'status');
@@ -241,6 +255,7 @@ export class SidebarController {
       args.action === 'status',
     );
     const problem = compatibility(client);
+    this.languages = client?.languages;
     if (args.action === 'status')
       return {
         hostBuild: BUILD,
@@ -267,7 +282,13 @@ export class SidebarController {
             const lease = await invoke('lease', result.tabId);
             const page = await this.locate(app, main, lease, signal);
             page.lease = lease;
-            page.context ??= new PageContext(page, await this.identity());
+            page.context ??= new PageContext(
+              page,
+              await this.identity(),
+              await this.getBlocker(),
+              args.url,
+              this.getConsent(),
+            );
             await page.context.init(signal);
             this.pages.set(key, page);
           } catch {
@@ -332,8 +353,18 @@ export class SidebarController {
       page.lease = lease;
       this.pages.set(tabKey, page);
     }
-    page.context ??= new PageContext(page, await this.identity());
+    page.context ??= new PageContext(
+      page,
+      await this.identity(),
+      await this.getBlocker(),
+      undefined,
+      this.getConsent(),
+    );
     await page.context.init(signal);
+    if (page.context.passive) {
+      page.context.identity = await this.identity();
+      await page.context.enableTools();
+    }
     return this.pageAction(page, args, {
       main,
       session,
@@ -381,7 +412,8 @@ export class SidebarController {
           if (!bound.aborted && !error.dialog) throw error;
         }
         if (found) return candidate;
-        if (!held) this.release(candidate);
+        if (!held && !candidate.lease && !candidate.context)
+          this.release(candidate);
       }
     }
     throw new Error(
@@ -501,11 +533,9 @@ export class SidebarController {
       // back/forward/reload go through the guest webview in execute().
       case 'navigate':
         return this.navigating(frames, args, signal, async () => {
-          const r = await page.call(
-            'Page.navigate',
-            { url: website(args.url) },
-            signal,
-          );
+          const url = website(args.url);
+          await frames.prepareNavigation(url);
+          const r = await page.call('Page.navigate', { url }, signal);
           if (r.errorText) throw new Error(r.errorText);
           return { navigated: true };
         });
@@ -793,6 +823,76 @@ export class SidebarController {
         .catch(() => {});
     }
     return { uploaded: files.length, files: files.map((f) => basename(f)) };
+  }
+  async refreshAdBlocking() {
+    if (this.refreshing || this.disposed) return;
+    this.refreshing = true;
+    try {
+      if (!this.filterHost || this.filterHost.main.ws.readyState !== 1) {
+        const base = await this.endpoints.get();
+        if (!base || this.disposed) return;
+        this.useEndpoint(base);
+        const app = this.appWindow(await this.targets(true));
+        const main = await this.connection(app);
+        this.filterHost = { main, app };
+        main.on('Runtime.bindingCalled', ({ name }) => {
+          if (name === '__dshFilterTab') void this.refreshAdBlocking();
+        });
+        await main
+          .call('Runtime.addBinding', { name: '__dshFilterTab' })
+          .catch(() => {});
+      }
+      const { main, app } = this.filterHost;
+      const client = await this.clientStatus(main);
+      if (!client || compatibility(client)) return;
+      this.languages = client.languages;
+      const blocker = await this.getBlocker();
+      const consent = this.getConsent();
+      const known = new Set();
+      for (const page of this.connections.values()) {
+        if (!page.context || page.ws.readyState !== 1) continue;
+        known.add(page.lease);
+        await page.context.setFilters(blocker, consent);
+        if (!blocker && !consent && page.context.passive) this.release(page);
+      }
+      if ((!blocker && !consent) || this.disposed) return;
+      const leases = await main.evaluate(
+        'window.__dshWebBrowser?.filterTabs?.() ?? []',
+      );
+      for (const lease of leases) {
+        if (known.has(lease) || this.disposed) continue;
+        try {
+          const page = await this.locate(
+            app,
+            main,
+            lease,
+            AbortSignal.timeout(2000),
+          );
+          if (page.context || this.disposed) continue;
+          page.lease = lease;
+          page.context = new PageContext(
+            page,
+            undefined,
+            blocker,
+            undefined,
+            consent,
+          );
+          page.context.passive = true;
+          try {
+            await page.context.init();
+          } catch (error) {
+            if (page.context?.passive) this.release(page);
+            throw error;
+          }
+        } catch {
+          // A new guest may not yet be ready. Retry on the next tick.
+        }
+      }
+    } catch {
+      // DSH may be launching, reloading the client or shutting down.
+    } finally {
+      this.refreshing = false;
+    }
   }
   dispose() {
     this.disposed = true;

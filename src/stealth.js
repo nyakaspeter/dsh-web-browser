@@ -25,10 +25,22 @@ export function cleanUserAgent(userAgent, version = chromeVersion(userAgent)) {
   return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Safari/537.36`;
 }
 
+// YouTube playback needs the original browser identity, including client hints.
+export function nativeIdentity(url) {
+  const parsed = URL.parse(url);
+  return (
+    !!parsed &&
+    /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(
+      parsed.hostname,
+    )
+  );
+}
+
 // Runs before any page script on every new document. An unautomated Chrome
 // exposes no navigator.webdriver and lists Google Chrome in its client
 // hints; Electron exposes neither. Both are rebuilt from the live UA.
-function stealthScript() {
+function stealthScript(nativeIdentity) {
+  if (typeof location !== 'undefined' && nativeIdentity(location.href)) return;
   try {
     delete Navigator.prototype.webdriver;
   } catch {}
@@ -63,26 +75,39 @@ function stealthScript() {
     });
   } catch {}
 }
-export const hideAutomation = `(${stealthScript.toString()})();`;
+export const hideAutomation = `(${stealthScript.toString()})(${nativeIdentity.toString()});`;
 
 // Overrides the user agent and injects the script on one target session (a
 // page, or an out-of-process iframe). Best-effort: a target that refuses
 // emulation keeps its real identity. Returns whether the UA changed.
-export async function applyStealth(cdp, identity, signal, sessionId) {
+export async function setUserAgent(cdp, identity, signal, sessionId, native) {
   const version = identity?.chromeVersion ?? chromeVersion(identity?.userAgent),
     userAgent = cleanUserAgent(identity?.userAgent, version);
   if (!version || !userAgent) return false;
-  let overridden = false;
   try {
     // UA only: Electron rejects the userAgentMetadata parameter.
     await cdp.call(
       'Emulation.setUserAgentOverride',
-      { userAgent },
+      { userAgent: native ? '' : userAgent },
       signal,
       sessionId,
     );
-    overridden = true;
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function applyStealth(
+  cdp,
+  identity,
+  signal,
+  sessionId,
+  native = false,
+) {
+  if (!identity) return false;
+  const overridden =
+    !native && (await setUserAgent(cdp, identity, signal, sessionId, false));
   try {
     await cdp.call(
       'Page.addScriptToEvaluateOnNewDocument',

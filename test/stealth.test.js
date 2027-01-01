@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {
   applyStealth,
   chromeVersion,
@@ -132,6 +133,40 @@ test('PageContext applies the identity before the first load', async () => {
   assert.ok(
     cdp.calls.some(([, m]) => m === 'Page.addScriptToEvaluateOnNewDocument'),
   );
+});
+
+test('YouTube retains native browser APIs and the UA follows top-level navigation', async () => {
+  const cdp = contextCdp();
+  const url = 'https://www.youtube.com/watch?v=test';
+  const ctx = new PageContext(cdp, { userAgent: ELECTRON_UA }, undefined, url);
+  await ctx.init();
+  const overrides = () =>
+    cdp.calls
+      .filter(([, method]) => method === 'Emulation.setUserAgentOverride')
+      .map(([, , params]) => params.userAgent);
+  assert.deepEqual(overrides(), []);
+  class Navigator {}
+  Navigator.prototype.webdriver = false;
+  vm.runInNewContext(hideAutomation, {
+    URL,
+    location: { href: url },
+    Navigator,
+    navigator: { userAgent: ELECTRON_UA },
+  });
+  assert.equal(Navigator.prototype.webdriver, false);
+  assert.equal(Navigator.prototype.userAgentData, undefined);
+  await ctx.prepareNavigation('https://youtube.com.example.org/');
+  assert.deepEqual(overrides(), [CLEAN_UA]);
+  const navigate = (frameId) =>
+    cdp.emit('Network.requestWillBeSent', {
+      frameId,
+      type: 'Document',
+      request: { url },
+    });
+  navigate('child');
+  assert.deepEqual(overrides(), [CLEAN_UA]);
+  navigate('main');
+  assert.deepEqual(overrides(), [CLEAN_UA, '']);
 });
 
 test('PageContext gives out-of-process frames their own clean identity', async () => {

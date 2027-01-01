@@ -11,7 +11,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEBUG_FLAGS,
+  debugFlags,
+  chooseDebugPort,
   performRestart,
   restartPrompt,
   pruneClaims,
@@ -28,7 +29,12 @@ const desktop = {
   binary: '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness',
 };
 const original = { pid: 10, key: 'k10', restarted: false };
-const flagged = { pid: 11, key: 'k11', restarted: true };
+const flagged = {
+  pid: 11,
+  key: 'k11',
+  restarted: true,
+  command: 'dsh --remote-debugging-port=5000',
+};
 const base = 'http://127.0.0.1:5000';
 
 async function scenario(overrides = {}) {
@@ -43,6 +49,7 @@ async function scenario(overrides = {}) {
     waitExit: async () => events.push('exited'),
     launch: async (_d, flags) => events.push(['launch', flags]),
     stable: async () => base,
+    choosePort: async () => 5000,
     ...overrides,
   });
   const files = await readdir(directory);
@@ -53,8 +60,8 @@ async function scenario(overrides = {}) {
 test('a normal launch is quit once and relaunched with debugging flags', async () => {
   const { result, events, files, read } = await scenario();
   assert.equal(result.status, 'restarted');
-  assert.deepEqual(events, ['quit', 'exited', ['launch', DEBUG_FLAGS]]);
-  assert.ok(DEBUG_FLAGS.includes('--remote-debugging-port=0'));
+  assert.deepEqual(events, ['quit', 'exited', ['launch', debugFlags(5000)]]);
+  assert.ok(debugFlags(5000).includes('--remote-debugging-port=5000'));
   assert.equal(JSON.parse(await read('restart-success.json')).endpoint, base);
   assert.ok(!files.includes('restart-pending.txt'));
 });
@@ -70,7 +77,7 @@ test('macOS waits for manual Quit silently if automation fails', async () => {
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], '/usr/bin/osascript');
   assert.equal(calls[0][1].at(-1), desktop.app);
-  assert.deepEqual(events, ['exited', ['launch', DEBUG_FLAGS]]);
+  assert.deepEqual(events, ['exited', ['launch', debugFlags(5000)]]);
   assert.equal(result.status, 'restarted');
   assert.ok(!files.includes('restart-error.txt'));
 });
@@ -191,36 +198,46 @@ test('after timeout a browser call arms a manual wait without another Quit reque
   assert.deepEqual(events, ['automatic quit', 'user quit', 'launch']);
 });
 
-test('stable endpoint needs a flagged process and the same port after settling', async () => {
-  const sleep = async () => {};
-  // A short-lived launch publishes a port, then exits before settling.
+test('debug port is selected before launch and limited to loopback', async () => {
+  const port = await chooseDebugPort();
+  assert.ok(port > 0 && port <= 65535);
+  assert.ok(debugFlags(port).includes('--remote-debugging-address=127.0.0.1'));
+});
+
+test('only a stable socket belonging to the relaunched process is published', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-restart-'));
+  const socket = '/devtools/browser/test';
+  const check = (overrides) =>
+    waitForStableEndpoint(desktop, {
+      directory,
+      port: 5000,
+      attempts: 2,
+      sleep: async () => {},
+      probe: async () => socket,
+      list: async () => [flagged],
+      owns: async (pid, port) => pid === flagged.pid && port === 5000,
+      ...overrides,
+    });
   let calls = 0;
   assert.equal(
-    await waitForStableEndpoint(desktop, {
-      sleep,
-      attempts: 3,
-      discover: async () => (++calls === 1 ? base : null),
-      list: async () => [flagged],
+    await check({ probe: async () => (++calls === 1 ? socket : null) }),
+    null,
+  );
+  assert.equal(await check({ list: async () => [original] }), null);
+  assert.equal(
+    await check({
+      list: async () => [
+        { ...flagged, command: 'dsh --remote-debugging-port=50001' },
+      ],
     }),
     null,
   );
-  // An endpoint served while only an unflagged DSH runs is not ours.
+  assert.equal(await check({ owns: async () => false }), null);
+  assert.deepEqual(await readdir(directory), []);
+  assert.equal(await check({}), base);
   assert.equal(
-    await waitForStableEndpoint(desktop, {
-      sleep,
-      attempts: 3,
-      discover: async () => base,
-      list: async () => [{ ...original }],
-    }),
-    null,
-  );
-  assert.equal(
-    await waitForStableEndpoint(desktop, {
-      sleep,
-      discover: async () => base,
-      list: async () => [flagged],
-    }),
-    base,
+    await readFile(join(directory, 'DevToolsActivePort'), 'utf8'),
+    '5000\n' + socket + '\n',
   );
 });
 for (const [platform, prompt] of [

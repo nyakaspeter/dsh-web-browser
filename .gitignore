@@ -6,3 +6,5 @@ work/
 .env
 .env.*
 coverage/
+
+/src/consent-engine.js

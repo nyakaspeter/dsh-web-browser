@@ -57,7 +57,7 @@ test('the package ships an icon DSH accepts', () => {
 
 // Loads client.js with just enough of React to render the settings page, and
 // a form store in place of DSH's.
-function page({ engines, writable = true, accept = true } = {}) {
+function page({ engines, blockAds, writable = true, accept = true } = {}) {
   const writes = [],
     cells = [],
     registered = [];
@@ -81,10 +81,10 @@ function page({ engines, writable = true, accept = true } = {}) {
     useSyncExternalStore: (subscribe, read) => read(),
   };
   const SettingsForm = () => {};
-  const snapshot = { status: 'ready', writable, value: { engines } };
-  const write = (value) => {
-    writes.push(value);
-    if (accept) snapshot.value = { engines: value ?? DEFAULT };
+  const snapshot = { status: 'ready', writable, value: { engines, blockAds } };
+  const write = (field, value) => {
+    writes.push(field === 'engines' ? value : { field, value });
+    if (accept) snapshot.value[field] = value;
     return Promise.resolve(accept);
   };
   const configForms = {
@@ -93,8 +93,8 @@ function page({ engines, writable = true, accept = true } = {}) {
       return {
         getSnapshot: () => snapshot,
         subscribe: () => () => {},
-        set: (field, value) => (assert.equal(field, 'engines'), write(value)),
-        unset: (field) => (assert.equal(field, 'engines'), write(undefined)),
+        set: write,
+        unset: (field) => write(field, undefined),
       };
     },
     whileServed: (entries, register) => register(),
@@ -143,6 +143,7 @@ function page({ engines, writable = true, accept = true } = {}) {
     slot,
     writes,
     button,
+    checkbox: (index = 0) => all(render(), 'input')[index].props,
     form: () => render().props,
     order: () => all(render(), 'li').map((li) => li.props['data-engine']),
     save: async () => {
@@ -153,6 +154,30 @@ function page({ engines, writable = true, accept = true } = {}) {
 }
 // Values from the page's own context fail strict prototype comparison.
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test('ad blocking defaults on and shares save and discard with engine order', async () => {
+  assert.equal(Config({}).blockAds.get(), true);
+  assert.equal(Config({ blockAds: false }).blockAds.get(), false);
+  const view = page();
+  assert.equal(view.checkbox().checked, true);
+  const toggle = (checked) => view.checkbox().onChange({ target: { checked } });
+  toggle(false);
+  assert.equal(view.form().state.dirty, true);
+  assert.deepEqual(view.writes, []);
+  view.form().onDiscard();
+  assert.equal(view.checkbox().checked, true);
+  toggle(false);
+  await view.save();
+  assert.deepEqual(view.writes, [{ field: 'blockAds', value: false }]);
+  assert.equal(view.checkbox().checked, false);
+  toggle(true);
+  view.button('Move Bing up').onClick();
+  await view.save();
+  assert.equal(view.order()[0], 'bing');
+  assert.deepEqual(view.writes.at(-1), { field: 'blockAds', value: undefined });
+  assert.equal(view.form().state.dirty, false);
+  assert.equal(page({ writable: false }).checkbox().disabled, true);
+});
 
 test('the settings page lists the engines the plugin has, in the same order', () => {
   const view = page();
@@ -196,4 +221,45 @@ test('a refused save keeps the edit and says so; read-only settings are locked',
   assert.equal(view.form().state.dirty, true);
   assert.equal(view.order()[0], 'bing');
   assert.equal(page({ writable: false }).button('Move Bing up').disabled, true);
+});
+
+test('cookie rejection defaults on and stays independent of ad blocking', async () => {
+  assert.equal(Config({}).rejectCookies.get(), true);
+  assert.equal(Config({ rejectCookies: false }).rejectCookies.get(), false);
+  const view = page({ blockAds: false });
+  const toggle = (checked) =>
+    view.checkbox(1).onChange({ target: { checked } });
+  assert.equal(view.checkbox(1).checked, true);
+  toggle(false);
+  assert.ok(view.form().state.dirty);
+  view.form().onDiscard();
+  assert.equal(view.checkbox(1).checked, true);
+  toggle(false);
+  await view.save();
+  assert.equal(view.checkbox(1).checked, false);
+  toggle(true);
+  await view.save();
+  assert.equal(view.checkbox().checked, false);
+  assert.deepEqual(view.writes, [
+    { field: 'rejectCookies', value: false },
+    { field: 'rejectCookies', value: undefined },
+  ]);
+  assert.ok(page({ writable: false }).checkbox(1).disabled);
+});
+
+test('both browsing options save together and discard together', async () => {
+  const view = page();
+  for (const index of [0, 1])
+    view.checkbox(index).onChange({ target: { checked: false } });
+  await view.save();
+  assert.deepEqual(view.writes, [
+    { field: 'blockAds', value: false },
+    { field: 'rejectCookies', value: false },
+  ]);
+  for (const index of [0, 1])
+    view.checkbox(index).onChange({ target: { checked: true } });
+  view.form().onDiscard();
+  assert.equal(view.checkbox(0).checked, false);
+  assert.equal(view.checkbox(1).checked, false);
+  assert.equal(view.form().state.dirty, false);
 });

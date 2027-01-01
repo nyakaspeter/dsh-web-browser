@@ -10,7 +10,11 @@ function fakeCdp(handlers) {
     calls,
     on(method, fn) {
       listeners.set(method, [...(listeners.get(method) ?? []), fn]);
-      return () => {};
+      return () =>
+        listeners.set(
+          method,
+          listeners.get(method).filter((listener) => listener !== fn),
+        );
     },
     emit(method, params, sessionId) {
       for (const fn of listeners.get(method) ?? []) fn(params, sessionId);
@@ -347,4 +351,124 @@ test('a link that leads nowhere is given up, and a cancel is passed on', async (
   const waiting = ctx.follow(link, 5000, stop.signal);
   stop.abort(new Error('cancelled'));
   await assert.rejects(waiting, /cancelled/);
+});
+
+test('Ghostery intercepts subresources once, preserves navigation and resumes after redirects', async () => {
+  const { FiltersEngine } = await import('@ghostery/adblocker');
+  const blocker = FiltersEngine.parse(
+    '||ads.test^$third-party\n@@||ads.test/ok.js\n||googlevideo.com^',
+  );
+  const cdp = fakeCdp({
+    'Page.getFrameTree': () => ({
+      frameTree: tree('main', 'https://site.test'),
+    }),
+    'Page.navigate': ({ url }) => {
+      if (url !== 'about:blank')
+        paused('redirect', 'https://dest.test/', 'Document');
+    },
+  });
+  const ctx = new PageContext(cdp, undefined, blocker);
+  const paused = (requestId, url, resourceType = 'Script', sid) =>
+    cdp.emit(
+      'Fetch.requestPaused',
+      { requestId, request: { url }, resourceType, frameId: 'main' },
+      sid,
+    );
+  await ctx.init();
+  ctx.adopt('child', { type: 'iframe', targetId: 'a' });
+  paused('1', 'https://ads.test/ad.js');
+  paused('2', 'https://ads.test/ok.js');
+  paused('3', 'https://ads.test/', 'Document');
+  paused('4', 'https://ads.test/ad.js', 'Script', 'child');
+  paused('5', 'https://r1.googlevideo.com/videoplayback?range=123', 'Fetch');
+  assert.equal(
+    await ctx.follow('https://www.google.com/goto?url=x', 1000),
+    'https://dest.test/',
+  );
+  assert.equal(
+    cdp.calls.findLast(([, method]) => method.startsWith('Fetch.'))[1],
+    'Fetch.enable',
+  );
+  await ctx.setFilters(undefined, undefined);
+  assert.deepEqual(
+    cdp.calls
+      .filter(([, m]) => m === 'Fetch.disable')
+      .map(([sid]) => sid)
+      .sort(),
+    ['', 'child'],
+  );
+  paused('6', 'https://ads.test/ad.js');
+  assert.deepEqual(
+    cdp.calls
+      .filter(([, m]) => /^Fetch\.\w+Request$/.test(m))
+      .map(([sid, m, p]) => [sid, p.requestId, m]),
+    [
+      ['', '1', 'Fetch.failRequest'],
+      ['', '2', 'Fetch.continueRequest'],
+      ['', '3', 'Fetch.continueRequest'],
+      ['child', '4', 'Fetch.failRequest'],
+      ['', '5', 'Fetch.continueRequest'],
+      ['', 'redirect', 'Fetch.failRequest'],
+      ['', '6', 'Fetch.continueRequest'],
+    ],
+  );
+});
+
+test('native tabs are filtered without starting tool logs and detach when disabled', async () => {
+  const { SidebarController } = await import('../src/controller.js');
+  const { FiltersEngine } = await import('@ghostery/adblocker');
+  const { BUILD } = await import('../src/compatibility.js');
+  let engine = FiltersEngine.parse('||ads.test^');
+  let reject = false;
+  const controller = new SidebarController({
+    getBlocker: () => engine,
+    getConsent: () => (reject ? 'consent()' : undefined),
+  });
+  const cdp = fakeCdp({
+    'Page.getFrameTree': () => ({
+      frameTree: tree('native', 'https://example.org'),
+    }),
+    'Page.addScriptToEvaluateOnNewDocument': () => ({
+      identifier: 'filter-hook',
+    }),
+  });
+  let closed = false;
+  cdp.ws = { readyState: 1 };
+  cdp.close = () => {
+    closed = true;
+  };
+  controller.filterHost = {
+    main: { ws: { readyState: 1 }, evaluate: async () => ['lease'] },
+  };
+  controller.clientStatus = async () => ({ build: BUILD, languages: ['hu'] });
+  controller.locate = async () => {
+    controller.connections.set('guest', cdp);
+    return cdp;
+  };
+  await controller.refreshAdBlocking();
+  const calls = (method) => cdp.calls.filter(([, m]) => m === method);
+  assert.ok(cdp.context.passive);
+  assert.equal(calls('Network.enable').length, 0);
+  assert.equal(calls('Log.enable').length, 0);
+  assert.equal(calls('Emulation.setUserAgentOverride').length, 0);
+  assert.equal(calls('Fetch.enable').length, 1);
+  assert.equal(calls('Page.addScriptToEvaluateOnNewDocument').length, 1);
+  await controller.refreshAdBlocking();
+  assert.equal(calls('Fetch.enable').length, 1);
+  engine = undefined;
+  reject = true;
+  await controller.refreshAdBlocking();
+  assert.equal(calls('Fetch.disable').length, 1);
+  assert.equal(calls('Page.removeScriptToEvaluateOnNewDocument').length, 2);
+  assert.equal(closed, false);
+  assert.equal(
+    calls('Page.addScriptToEvaluateOnNewDocument').find(
+      ([, , params]) => params.source === 'consent()',
+    )[2].worldName,
+    'dsh-sidebar-browser',
+  );
+  reject = false;
+  await controller.refreshAdBlocking();
+  assert.ok(closed);
+  controller.dispose();
 });

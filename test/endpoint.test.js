@@ -64,6 +64,27 @@ test('discovery verifies the browser socket path so stale files and squatters fa
     null,
   );
 });
+test('discovery prefers the helper record and falls back to a live Chromium record', async () => {
+  const path = parseActivePort(file).browserPath;
+  for (const stale of [false, true]) {
+    const reads = [];
+    assert.equal(
+      await discoverEndpoint({
+        stateDir: 'state',
+        directory: 'chromium',
+        read: async (name) => {
+          reads.push(name.split(/[\\/]/)[0]);
+          return stale && reads.length === 1
+            ? file.replace(path, '/devtools/browser/old')
+            : file;
+        },
+        request: version(path),
+      }),
+      'http://127.0.0.1:41234',
+    );
+    assert.deepEqual(reads, stale ? ['state', 'chromium'] : ['state']);
+  }
+});
 test('endpoint cache reuses a found endpoint and rediscovers after invalidation', async () => {
   let calls = 0;
   const cache = new EndpointCache(async () => (++calls, 'http://127.0.0.1:1'));

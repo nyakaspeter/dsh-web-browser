@@ -1,4 +1,6 @@
+import { createConsent } from './consent.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
+import { createAdBlocker } from './adblock.js';
 import { PARAMETERS, normalize } from './args.js';
 import { ensureDesktopDebugging } from './autostart.js';
 import { SidebarController } from './controller.js';
@@ -8,7 +10,7 @@ import { browserHelp, helpSections } from './help.js';
 import { admitScreenshot, renderBrowserOutput } from './image-output.js';
 import { Config } from './config.js';
 import { sweepAllPartials } from './transfer.js';
-import { migrateStateDirectory } from './desktop.js';
+import { migrateStateDirectory, stateDirectory } from './desktop.js';
 import { WebEngine } from './engine.js';
 export const name = 'web-browser';
 export const inject = ['tools'];
@@ -51,8 +53,21 @@ export function apply(ctx, config) {
     // Downloads cut off by a quit or crash leave hidden partial files.
     sweepAllPartials().catch(() => {}),
   );
+  const consent = createConsent(stateDirectory());
+  const filters = createAdBlocker(stateDirectory());
   const controller = new SidebarController({
     requestRestart: ensureDesktopDebugging,
+    getConsent: () =>
+      config?.rejectCookies?.get() === false ? undefined : consent(),
+    getBlocker: (languages) =>
+      config?.blockAds?.get() === false ? undefined : filters(languages),
+  });
+  // Volatile settings have a getter but no change notification. Keep
+  // already-open tabs in sync even when the user browses without tool calls.
+  ctx.effect(() => {
+    const timer = setInterval(() => controller.refreshAdBlocking(), 1000);
+    timer.unref();
+    return () => clearInterval(timer);
   });
   ctx.effect(() => () => controller.dispose());
   const devices = trackDevices(ctx);

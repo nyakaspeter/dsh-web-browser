@@ -1,8 +1,11 @@
+import { stopConsent } from './consent.js';
 import { setTimeout as delay } from 'node:timers/promises';
+import { shouldBlock, updateStyles } from './adblock.js';
+import { youtubeScript } from './youtube-ads.js';
 import { deadline } from './interactions.js';
 import { PageLogs } from './logs.js';
 import { isRedirect } from './search.js';
-import { applyStealth } from './stealth.js';
+import { applyStealth, nativeIdentity, setUserAgent } from './stealth.js';
 // Execution contexts for one guest page connection. Plugin DOM code runs in a
 // CDP isolated world: pages cannot observe or monkeypatch it, and stored element
 // references live outside the page's own JavaScript. Cross-origin iframes get
@@ -12,11 +15,17 @@ const STALE =
   /Cannot find context|Execution context was destroyed|No frame|Inspected target navigated|uniqueContextId/i;
 
 export class PageContext {
-  constructor(cdp, identity) {
+  constructor(cdp, identity, blocker, initialUrl, consent) {
+    this.consent = consent;
+    this.consentScripts = new Map();
     this.cdp = cdp;
+    this.blocker = blocker;
+    this.filterScripts = new Map();
+    this.frameUrls = new Map();
     // { userAgent, chromeVersion } of the host browser, from the controller's
     // /json/version check; sites block the Electron shape without it.
     this.identity = identity;
+    this.initialUrl = initialUrl;
     this.worlds = new Map();
     this.sessions = new Map(); // sessionId -> { targetId, url }
     this.refFrames = new Map(); // "f1" -> frame
@@ -40,18 +49,60 @@ export class PageContext {
   async setup() {
     const cdp = this.cdp;
     this.disposers.push(
+      cdp.on('Runtime.bindingCalled', ({ name }, sessionId) => {
+        if (!sessionId && name === '__dshRefreshAds' && this.blocker)
+          void updateStyles(this).catch(() => {});
+      }),
+      cdp.on('Fetch.requestPaused', (event, sessionId) => {
+        // follow() temporarily owns main-session interception.
+        if (this.following && !sessionId) return;
+        const { requestId, frameId, resourceType } = event;
+        const document = resourceType === 'Document';
+        const top =
+          document &&
+          !sessionId &&
+          (!this.mainFrame || frameId === this.mainFrame);
+        const source =
+          (!document && this.frameUrls.get(frameId)) ||
+          this.frameUrls.get(this.mainFrame) ||
+          event.request.headers?.Referer ||
+          '';
+        let block = false;
+        try {
+          block = shouldBlock(this.blocker, event, source, top);
+        } catch {
+          // A filter error must never leave the request paused.
+        }
+        void cdp
+          .call(
+            block ? 'Fetch.failRequest' : 'Fetch.continueRequest',
+            block
+              ? { requestId, errorReason: 'BlockedByClient' }
+              : { requestId },
+            undefined,
+            sessionId,
+          )
+          .catch(() => {});
+      }),
+      cdp.on('Page.domContentEventFired', (_, sessionId) => {
+        if (!sessionId && this.blocker) void updateStyles(this).catch(() => {});
+      }),
       cdp.on('Page.frameNavigated', ({ frame }, sessionId) => {
+        this.frameUrls.set(frame.id, frame.url);
         this.forget(sessionId, frame.id);
         if (!frame.parentId && !sessionId) this.mainFrame = frame.id;
       }),
-      cdp.on('Page.frameDetached', ({ frameId }, sessionId) =>
-        this.forget(sessionId, frameId),
-      ),
+      cdp.on('Page.frameDetached', ({ frameId }, sessionId) => {
+        this.frameUrls.delete(frameId);
+        this.forget(sessionId, frameId);
+      }),
       cdp.on('Target.attachedToTarget', (event) =>
         this.adopt(event.sessionId, event.targetInfo),
       ),
       cdp.on('Target.detachedFromTarget', ({ sessionId }) => {
         this.sessions.delete(sessionId);
+        this.filterScripts.delete(sessionId);
+        this.consentScripts.delete(sessionId);
         for (const key of this.worlds.keys())
           if (key.startsWith(`${sessionId}|`)) this.worlds.delete(key);
       }),
@@ -73,6 +124,9 @@ export class PageContext {
         )
           return;
         this.inflight.set(event.requestId, event.request?.url);
+        // Also cover redirects, sidebar navigation and clicks within the tab.
+        if (event.type === 'Document')
+          void this.prepareNavigation(event.request?.url);
       }),
       cdp.on('Network.loadingFinished', done),
       cdp.on('Network.loadingFailed', done),
@@ -80,20 +134,137 @@ export class PageContext {
     for (const [sessionId, info] of cdp.children ?? [])
       this.adopt(sessionId, info);
     await cdp.call('Page.enable', {});
-    // Before the first load: present a plain Chrome identity so sites do
-    // not block the guest as an automated Electron browser.
-    await applyStealth(cdp, this.identity);
-    // Background pages never have window focus; let them act focused.
-    await cdp
-      .call('Emulation.setFocusEmulationEnabled', { enabled: true })
-      .catch(() => {});
     await this.main().catch(() => {});
-    this.logs.listen();
-    await cdp.call('Network.enable', {}).catch(() => {});
-    await this.logs.enable();
+    this.native = nativeIdentity(
+      this.initialUrl ?? this.frameUrls.get(this.mainFrame),
+    );
+    if (!this.passive) await this.enableTools();
+    if (this.consent) await this.applyConsent();
+    if (this.blocker) {
+      await this.applyAdRules();
+      if (this.passive || !this.initialUrl)
+        void updateStyles(this).catch(() => {});
+    }
     // Older or restricted targets may refuse auto-attach; cross-origin
     // out-of-process frames are then reported as inaccessible.
     await cdp.call('Target.setAutoAttach', autoAttach).catch(() => {});
+  }
+  // Browsing alone needs no console recording, request log or focus emulation.
+  // Enable those only when the agent actually operates the tab.
+  async enableTools() {
+    const cdp = this.cdp;
+    const upgrading = this.passive;
+    if (upgrading && this.frameUrls.has(this.mainFrame))
+      this.native = nativeIdentity(this.frameUrls.get(this.mainFrame));
+    this.passive = false;
+    await applyStealth(cdp, this.identity, undefined, undefined, this.native);
+    await cdp
+      .call('Emulation.setFocusEmulationEnabled', { enabled: true })
+      .catch(() => {});
+    this.logs.listen();
+    await cdp.call('Network.enable', {}).catch(() => {});
+    await this.logs.enable();
+    if (upgrading)
+      for (const id of this.sessions.keys()) {
+        await cdp.call('Network.enable', {}, undefined, id).catch(() => {});
+        await this.logs.enable(id).catch(() => {});
+      }
+  }
+  async prepareNavigation(url) {
+    const native = nativeIdentity(url);
+    if (!this.identity || native === this.native) return;
+    this.native = native;
+    await setUserAgent(this.cdp, this.identity, undefined, undefined, native);
+  }
+  // Both hooks run on existing documents and future navigations. Consent
+  // runs in the isolated world. YouTube needs the page's own player APIs.
+  async updateScript(sessionId, scripts, source, stop, worldName) {
+    const call = (method, params) =>
+      this.cdp.call(method, params, undefined, sessionId).catch(() => {});
+    const add = (source) =>
+      call('Page.addScriptToEvaluateOnNewDocument', {
+        source,
+        worldName,
+        runImmediately: true,
+      });
+    const remove = (identifier) =>
+      call('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    const id = scripts.get(sessionId);
+    if (id) {
+      scripts.delete(sessionId);
+      await remove(id);
+      const cleanup = await add(stop);
+      if (cleanup?.identifier) await remove(cleanup.identifier);
+    }
+    if (source) {
+      const result = await add(source);
+      if (!result?.identifier) return;
+      if (worldName ? source !== this.consent : !this.blocker)
+        await remove(result.identifier);
+      else scripts.set(sessionId, result.identifier);
+    }
+  }
+  applyConsent(sessionId) {
+    return this.updateScript(
+      sessionId,
+      this.consentScripts,
+      this.consent,
+      stopConsent,
+      WORLD,
+    );
+  }
+  async applyAdRules(sessionId) {
+    await this.updateScript(
+      sessionId,
+      this.filterScripts,
+      this.blocker && youtubeScript(true),
+      youtubeScript(false),
+    );
+    if (!sessionId) {
+      const name = '__dshRefreshAds';
+      await (
+        this.blocker
+          ? this.cdp.call('Runtime.addBinding', {
+              name,
+              executionContextName: WORLD,
+            })
+          : this.cdp.call('Runtime.removeBinding', { name })
+      ).catch(() => {});
+    }
+    return this.intercept(sessionId);
+  }
+  intercept(sessionId) {
+    if (this.following && !sessionId) return;
+    return this.cdp
+      .call(
+        this.blocker ? 'Fetch.enable' : 'Fetch.disable',
+        this.blocker
+          ? {
+              patterns: [
+                { urlPattern: 'http://*' },
+                { urlPattern: 'https://*' },
+              ],
+            }
+          : {},
+        undefined,
+        sessionId,
+      )
+      .catch(() => {});
+  }
+  async setFilters(blocker, consent) {
+    const adsChanged = blocker !== this.blocker;
+    const toggleAds = !!blocker !== !!this.blocker;
+    const changeConsent = consent !== this.consent;
+    if (!adsChanged && !changeConsent) return;
+    this.blocker = blocker;
+    this.consent = consent;
+    const jobs = [];
+    for (const id of [undefined, ...this.sessions.keys()]) {
+      if (toggleAds) jobs.push(this.applyAdRules(id));
+      if (changeConsent) jobs.push(this.applyConsent(id));
+    }
+    await Promise.all(jobs);
+    if (adsChanged) await updateStyles(this).catch(() => {});
   }
   // Out-of-process iframe sessions: track them and enable the domains frame
   // reads and network-idle tracking need.
@@ -105,10 +276,21 @@ export class PageContext {
     });
     const call = (method, params = {}) =>
       this.cdp.call(method, params, undefined, sessionId);
+    if (this.blocker) void this.applyAdRules(sessionId);
     void call('Page.enable')
-      .then(() => applyStealth(this.cdp, this.identity, undefined, sessionId))
-      .then(() => call('Network.enable'))
-      .then(() => this.logs.enable(sessionId))
+      .then(async () => {
+        if (this.consent) await this.applyConsent(sessionId);
+        if (this.passive) return;
+        await applyStealth(
+          this.cdp,
+          this.identity,
+          undefined,
+          sessionId,
+          nativeIdentity(info.url),
+        );
+        await call('Network.enable');
+        await this.logs.enable(sessionId);
+      })
       .then(() => call('Target.setAutoAttach', autoAttach))
       .catch(() => {});
   }
@@ -116,6 +298,7 @@ export class PageContext {
     this.worlds.delete(`${sessionId}|${frameId}`);
   }
   dispose() {
+    void this.setFilters(undefined, undefined);
     this.logs.dispose();
     for (const off of this.disposers.splice(0)) off();
   }
@@ -127,6 +310,7 @@ export class PageContext {
         signal,
       );
       this.mainFrame = frameTree.frame.id;
+      this.frameUrls.set(this.mainFrame, frameTree.frame.url);
     }
     return { sessionId: undefined, frameId: this.mainFrame, main: true };
   }
@@ -251,13 +435,17 @@ export class PageContext {
   async follow(url, timeoutMs, signal) {
     const { combined } = deadline(timeoutMs, signal);
     const { frameId: top } = await this.main(signal);
+    this.following = true;
     let off;
     const left = new Promise((resolve) => {
       off = this.cdp.on(
         'Fetch.requestPaused',
-        ({ requestId, request, frameId }, sessionId) => {
+        ({ requestId, request, frameId, resourceType }, sessionId) => {
+          if (sessionId) return;
           const leaves =
-            !sessionId && frameId === top && !isRedirect(request.url);
+            (!resourceType || resourceType === 'Document') &&
+            frameId === top &&
+            !isRedirect(request.url);
           void this.cdp
             .call(
               leaves ? 'Fetch.failRequest' : 'Fetch.continueRequest',
@@ -295,10 +483,11 @@ export class PageContext {
       if (combined.aborted) return null;
       throw error;
     } finally {
-      off();
       // A link still loading would cancel the tab's next navigation.
       await this.cdp.call('Page.stopLoading').catch(() => {});
-      await this.cdp.call('Fetch.disable').catch(() => {});
+      off();
+      this.following = false;
+      await this.intercept();
     }
   }
   // Idle: the document finished loading (covers requests from before the

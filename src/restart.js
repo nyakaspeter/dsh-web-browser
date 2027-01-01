@@ -1,13 +1,15 @@
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { discoverEndpoint } from './endpoint.js';
+import { createServer } from 'node:net';
+import { browserPathAt, discoverEndpoint } from './endpoint.js';
 import {
   RESTART_FLAG,
   QUIT_TIMEOUT_MS,
   inspectProcess,
   launchDesktop,
   listDesktops,
+  ownsListener,
   requestQuit,
   stateDirectory,
   waitForExit,
@@ -27,10 +29,22 @@ export function restartPrompt(platform, manual) {
   return `${action} ${quitInstructions[platform]} DSH will reopen automatically if it exits during the ${QUIT_TIMEOUT_MS / 1000}-second wait. Retry the original request after DSH reopens.`;
 }
 
-export const DEBUG_FLAGS = [
+// Let the OS choose the port before launch. Chromium's port-zero launch
+// mode changes browser behavior and breaks out-of-buffer YouTube seeks.
+export async function chooseDebugPort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+export const debugFlags = (port) => [
   RESTART_FLAG,
-  // Port 0 picks a free random port, published in DevToolsActivePort.
-  '--remote-debugging-port=0',
+  `--remote-debugging-port=${port}`,
   '--remote-debugging-address=127.0.0.1',
   '--disable-backgrounding-occluded-windows',
   '--disable-renderer-backgrounding',
@@ -43,7 +57,10 @@ export const DEBUG_FLAGS = [
 export async function waitForStableEndpoint(
   desktop,
   {
-    discover = discoverEndpoint,
+    port,
+    directory = stateDirectory(),
+    probe = browserPathAt,
+    owns = ownsListener,
     list = listDesktops,
     sleep = (ms) => delay(ms),
     attempts = 60,
@@ -51,12 +68,28 @@ export async function waitForStableEndpoint(
     settle = 1500,
   } = {},
 ) {
-  const flagged = async () => (await list(desktop)).some((p) => p.restarted);
+  const owner = async () =>
+    (await list(desktop)).find(
+      (p) =>
+        p.restarted &&
+        p.command.split(/\s+/).includes(`--remote-debugging-port=${port}`),
+    );
   for (let i = 0; i < attempts; i++) {
-    const base = await discover();
-    if (base && (await flagged())) {
+    const path = await probe(port);
+    const process = path && (await owner());
+    if (process) {
       await sleep(settle);
-      if ((await discover()) === base && (await flagged())) return base;
+      if ((await probe(port)) !== path || (await owner())?.key !== process.key)
+        return null;
+      if (!(await owns(process.pid, port)) || (await probe(port)) !== path)
+        return null;
+      // Chromium only writes its own DevToolsActivePort in port-zero mode.
+      await writeFile(
+        join(directory, 'DevToolsActivePort'),
+        `${port}\n${path}\n`,
+        { mode: 0o600 },
+      );
+      return `http://127.0.0.1:${port}`;
     }
     await sleep(interval);
   }
@@ -95,7 +128,8 @@ export async function performRestart(
     quit = requestQuit,
     waitExit = waitForExit,
     launch = launchDesktop,
-    stable = (d) => waitForStableEndpoint(d, { discover, list }),
+    choosePort = chooseDebugPort,
+    stable = (d, port) => waitForStableEndpoint(d, { port, directory, list }),
   } = {},
 ) {
   await mkdir(directory, { recursive: true });
@@ -138,8 +172,9 @@ export async function performRestart(
     if (!desktop.manual) await quit(desktop);
     await waitExit(original);
     if ((await list(desktop)).length) return { status: 'reopened-by-user' };
-    await launch(desktop, DEBUG_FLAGS);
-    const base = await stable(desktop);
+    const port = await choosePort();
+    await launch(desktop, debugFlags(port));
+    const base = await stable(desktop, port);
     if (!base)
       throw new Error(
         'DSH reopened but its debugging endpoint did not stay available.',

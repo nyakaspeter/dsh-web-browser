@@ -2,3 +2,5 @@ node_modules/
 work/
 *.tgz
 package-lock.json
+
+src/consent-engine.js

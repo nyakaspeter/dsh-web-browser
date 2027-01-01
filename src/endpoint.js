@@ -1,13 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { endpoint } from './cdp.js';
-import { userDataDirectory } from './desktop.js';
+import { stateDirectory, userDataDirectory } from './desktop.js';
 
 const DEVTOOLS_FILE = 'DevToolsActivePort';
 
-// DSH is launched with --remote-debugging-port=0, so the port is random and
-// recorded with the browser socket path. A stale file (crash, old launch) or a
-// different process on that port fails the browser-path check.
+// The helper and Chromium use the same two-line format in separate directories.
+// A stale file or a different process on that port fails the browser-path check.
 export function parseActivePort(text) {
   const [portLine, browserPath] = String(text).trim().split(/\r?\n/);
   const port = Number(portLine);
@@ -21,21 +20,8 @@ export function parseActivePort(text) {
   return { port, browserPath };
 }
 
-export async function discoverEndpoint({
-  directory = userDataDirectory(),
-  read = readFile,
-  request = fetch,
-} = {}) {
-  let active;
-  try {
-    active = parseActivePort(
-      await read(join(directory, DEVTOOLS_FILE), 'utf8'),
-    );
-  } catch {
-    return null;
-  }
-  if (!active) return null;
-  const base = endpoint(`http://127.0.0.1:${active.port}`);
+export async function browserPathAt(port, request = fetch) {
+  const base = endpoint(`http://127.0.0.1:${port}`);
   try {
     const response = await request(`${base}/json/version`, {
       signal: AbortSignal.timeout(1500),
@@ -43,12 +29,34 @@ export async function discoverEndpoint({
     });
     if (!response.ok) return null;
     const version = await response.json();
-    if (new URL(version.webSocketDebuggerUrl).pathname !== active.browserPath)
-      return null;
+    const socket = new URL(version.webSocketDebuggerUrl);
+    if (socket.origin !== `ws://127.0.0.1:${port}`) return null;
+    return parseActivePort(port + '\n' + socket.pathname)?.browserPath ?? null;
   } catch {
     return null;
   }
-  return base;
+}
+
+export async function discoverEndpoint({
+  directory = userDataDirectory(),
+  stateDir = stateDirectory(),
+  read = readFile,
+  request = fetch,
+} = {}) {
+  // Keep supporting DSH sessions already running with Chromium's port file.
+  for (const dir of [stateDir, directory]) {
+    try {
+      const active = parseActivePort(
+        await read(join(dir, DEVTOOLS_FILE), 'utf8'),
+      );
+      if (
+        active &&
+        (await browserPathAt(active.port, request)) === active.browserPath
+      )
+        return endpoint(`http://127.0.0.1:${active.port}`);
+    } catch {}
+  }
+  return null;
 }
 
 // Avoid rereading the file on every tool call while still noticing restarts.

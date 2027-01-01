@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const icons = require('@deepseek-ai/dsh-client-ui-primitives');
     // Keep BUILD synchronized with package.json; the compatibility test checks it.
-    const BUILD = '0.17.0',
+    const BUILD = '0.18.0',
       KIND = 'agent-browser',
       PROVIDER = 'dsh-web-browser',
       // The entry's ID in cordis.patch.yml, which names its settings.
@@ -199,20 +199,33 @@ window.__ModuleLoader__.load({
       save: 'Save',
       saving: 'Saving…',
     };
-    // `form` is DSH's store for this plugin's entry: accepted values in,
-    // edits out. Nothing is written before Save.
+    const browsingOptions = {
+      blockAds: 'Block ads in built-in browser',
+      rejectCookies: 'Automatically reject optional cookies',
+    };
+    // DSH stores accepted values in form. Keep edits local until Save.
     function createSettings(form) {
       const subscribe = (listener) => form.subscribe(listener),
         read = () => form.getSnapshot();
-      return function EngineSettings() {
+      return function BrowserSettings() {
         const snapshot = React.useSyncExternalStore(subscribe, read);
         const [draft, setDraft] = React.useState(null);
+        const [options, setOptions] = React.useState({});
         const [saving, setSaving] = React.useState(false);
         const [failed, setFailed] = React.useState(false);
         const list = React.useRef(null),
           focus = React.useRef(null);
         const saved = fullOrder(snapshot.value?.engines);
         const order = draft ?? saved;
+        const savedOption = (key) => snapshot.value?.[key] !== false;
+        const changes = Object.keys(options).filter(
+          (key) => options[key] !== savedOption(key),
+        );
+        const reset = () => {
+          setDraft(null);
+          setOptions({});
+          setFailed(false);
+        };
         const locked = saving || !snapshot.writable;
         // Moving a row in the document drops the focus of its buttons.
         React.useLayoutEffect(() => {
@@ -237,12 +250,22 @@ window.__ModuleLoader__.load({
           let accepted = false;
           try {
             // The default is stored as no choice, so it can still improve.
-            accepted = same(order, DEFAULT_ORDER)
-              ? await form.unset('engines')
-              : await form.set('engines', order);
-          } catch {}
+            accepted =
+              same(order, saved) ||
+              (same(order, DEFAULT_ORDER)
+                ? await form.unset('engines')
+                : await form.set('engines', order));
+            for (const key of changes) {
+              if (!accepted) break;
+              accepted = options[key]
+                ? await form.unset(key)
+                : await form.set(key, false);
+            }
+          } catch {
+            accepted = false;
+          }
           setSaving(false);
-          if (accepted) setDraft(null);
+          if (accepted) reset();
           else setFailed(true);
         };
         const arrow = (id, name, by) => {
@@ -280,14 +303,38 @@ window.__ModuleLoader__.load({
             state: {
               available: snapshot.status === 'ready',
               writable: snapshot.writable,
-              dirty: !same(order, saved),
+              dirty: !same(order, saved) || changes.length > 0,
               invalid: false,
               saving,
               failed,
             },
             onSave: () => void save(),
-            onDiscard: () => setDraft(null),
+            onDiscard: reset,
           },
+          h(
+            'section',
+            {
+              'aria-labelledby': 'dsh-browsing-title',
+              className: 'dsh-web-browser-browsing',
+            },
+            h('h4', { id: 'dsh-browsing-title' }, 'Web browsing'),
+            Object.entries(browsingOptions).map(([key, label]) =>
+              h(
+                'label',
+                { key, className: 'dsh-web-browser-option' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: options[key] ?? savedOption(key),
+                  disabled: locked,
+                  onChange: (event) => {
+                    setFailed(false);
+                    setOptions({ ...options, [key]: event.target.checked });
+                  },
+                }),
+                label,
+              ),
+            ),
+          ),
           h(
             'section',
             {
@@ -335,7 +382,9 @@ window.__ModuleLoader__.load({
       };
     }
     const SETTINGS_STYLES = `
-.dsh-web-browser-engines h4{margin:0;font-size:13px;font-weight:600;line-height:1.5;color:var(--dsw-alias-label-primary)}
+.dsh-web-browser-browsing{display:grid;gap:8px;margin-bottom:20px}
+.dsh-web-browser-option{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dsw-alias-label-primary)}
+.dsh-web-browser-browsing h4,.dsh-web-browser-engines h4{margin:0;font-size:13px;font-weight:600;line-height:1.5;color:var(--dsw-alias-label-primary)}
 .dsh-web-browser-engines p{margin:2px 0 10px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
 .dsh-web-browser-engines ol{margin:0;padding:0;list-style:none;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md)}
 .dsh-web-browser-engines li{display:flex;align-items:center;gap:4px;min-height:44px;padding:4px 8px 4px 12px;box-sizing:border-box}
@@ -654,6 +703,7 @@ window.__ModuleLoader__.load({
       }
       const startLoad = (page, url) => {
         delete page.pendingURL;
+        page.started = true;
         void page.view.loadURL(url).catch((error) => {
           page.loadError = error.message;
         });
@@ -663,9 +713,27 @@ window.__ModuleLoader__.load({
         sidebar.active()?.id === id &&
         sidebar.isExpanded();
       const api = {
+        // Native sidebar tabs and popups can be used without a tool call.
+        // Only share lease identifiers with the filter, never page content.
+        filterTabs() {
+          const native = [
+            ...document.querySelectorAll(
+              'webview[data-sidebar-browser-frame="webview"]',
+            ),
+          ].filter(
+            (view) =>
+              view.closest('[data-sidebar-right-session]') &&
+              view.closest('[data-sidebar-right-tab]'),
+          );
+          return [
+            ...Array.from(native, (view) => view.getAttribute('name')),
+            ...[...owned.values()].filter((p) => p.started).map((p) => p.lease),
+          ].filter(Boolean);
+        },
         status() {
           return {
             build: BUILD,
+            languages: window.navigator?.languages,
             visibleSession: sidebar.mounted.getSnapshot() ?? null,
             tabs: owned.size,
             diagnostics: diagnostics(sidebar, nativeView),
@@ -1537,6 +1605,14 @@ window.__ModuleLoader__.load({
             capture: true,
           });
           document.addEventListener('transitionrun', layout.animate, true);
+          const filterGuest = ({ target }) => {
+            if (
+              target.matches?.('webview[data-sidebar-browser-frame="webview"]')
+            )
+              window.__dshFilterTab?.('');
+          };
+          document.addEventListener('did-attach', filterGuest, true);
+          document.addEventListener('dom-ready', filterGuest, true);
           return async () => {
             layout.stop();
             observer.disconnect();
@@ -1545,6 +1621,8 @@ window.__ModuleLoader__.load({
               window.removeEventListener(event, onEvent, true);
             window.removeEventListener('pointermove', onPointer, true);
             document.removeEventListener('transitionrun', layout.animate, true);
+            document.removeEventListener('did-attach', filterGuest, true);
+            document.removeEventListener('dom-ready', filterGuest, true);
             if (window.__dshWebBrowser === pages.api)
               delete window.__dshWebBrowser;
             await pages.dispose();
